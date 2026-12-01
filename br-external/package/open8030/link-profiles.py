@@ -18,9 +18,18 @@ PROFILES = {
     # as it was built in until 2026-11-16 (a row losing more than 2 of 256
     # frames is left, barred 10 s, doubling to 80 s). Indoors it can hold
     # the MCS at its lowest.
+    # Loosened 2026-12-01 with the resend cap (retx, below): a dropped
+    # block stays errored, so the old 2-of-256 rule would park the MCS on
+    # the same errors the cap just paid for. 8 of 256, barred 2 s, doubling
+    # to 15 s -- the rule still catches a genuinely broken row, it just
+    # stops punishing the cap's one-frame drops.
     "lowlatency": {
-        "error_rule": {"enable": True, "frames": 256, "errors": 2, "hold_ms": 10000, "hold_max_ms": 80000},
+        "error_rule": {"enable": True, "frames": 256, "errors": 8, "hold_ms": 2000, "hold_max_ms": 15000},
         "wide": {"max_mcs": 8},
+        # Resend cap: drop a block stalled 2 TDD frames, keep retransmission
+        # off for 4 frames after, instead of stalling a whole video frame
+        # (stock: threshold 4, off 2). Only with strips on and DVR off.
+        "retx": {"cap_frames": 2, "off_frames": 4},
     },
     # No errored-frame rule, MCS 8 at 40 MHz. Indoors (2026-11-16) a limit on
     # errored frames only parked the link where the room's errors reached it

@@ -6,6 +6,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/debugfs.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
@@ -47,6 +48,12 @@ struct sc231ai_mode {
 static const struct sc231ai_mode sc231ai_modes[] = {
 	{ 1920, 1080, NULL, 0, { 60, 50, 30 } },
 	{ 1920, 720, sc231ai_720p, ARRAY_SIZE(sc231ai_720p), { 90, 60 } },
+	/* UNVERIFIED: 960x540 by 2x2 binning. No binning register has been
+	 * found in the recovered table (sc231ai-mode.h) and no public
+	 * SC231AI datasheet exists. The mode entry exists so the probe
+	 * (below) has somewhere to land; sc231ai_parse_mode() refuses it
+	 * until sc231ai_540p_bin is filled in. See README.md section 5. */
+	{ 960, 540, sc231ai_540p_bin, ARRAY_SIZE(sc231ai_540p_bin), { 118 } },
 };
 
 /* The frame length for a rate, as stock stretches its one mode: the pixel
@@ -76,6 +83,7 @@ struct sc231ai {
 	struct gpio_desc *reset;
 	struct gpio_desc *powerdown;
 	bool streaming;
+	struct dentry *debugfs_regs;
 };
 
 static struct sc231ai *to_sc231ai(struct v4l2_subdev *sd)
@@ -485,11 +493,49 @@ static int sc231ai_parse_mode(struct sc231ai *sensor)
 			if (sc231ai_modes[i].height == height &&
 			    sc231ai_modes[i].fps[j] == fps &&
 			    sc231ai_mode_vts(&sc231ai_modes[i], fps)) {
+				/* Gate: a 540p mode with an empty binning table
+				 * is a probe scaffold, not a mode. */
+				if (sc231ai_modes[i].height == 540 &&
+				    sc231ai_modes[i].nregs == 0)
+					return -EINVAL;
 				sensor->mode = &sc231ai_modes[i];
 				sensor->fps = fps;
 				return 0;
 			}
 	return -EINVAL;
+}
+
+/* Probe: dump the registers a binning control could live in, through
+ * the driver's own I2C read, under the sensor lock. Read-only; safe
+ * while streaming. /sys/kernel/debug/sc231ai_regs. Compare with the
+ * recovered table: any register the table does not explain is a
+ * binning candidate. */
+static int sc231ai_regs_show(struct seq_file *m, void *v)
+{
+	struct sc231ai *sensor = m->private;
+	static const unsigned int lo[] = { 0x3200, 0x3300, 0x3600, 0x3800 };
+	int ret = mutex_lock_interruptible(&sensor->lock);
+	if (ret)
+		return ret;
+	for (unsigned int b = 0; b < ARRAY_SIZE(lo); b++)
+		for (unsigned int a = lo[b]; a < lo[b] + 0x100; a++) {
+			int r = sc231ai_read(sensor, (u16)a);
+			if (r >= 0)
+				seq_printf(m, "0x%04x 0x%02x\n", a, r);
+			else
+				seq_printf(m, "0x%04x ERR %d\n", a, r);
+		}
+	mutex_unlock(&sensor->lock);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(sc231ai_regs);
+
+/* Called from sc231ai_probe() after the subdevice is set up. The
+ * dentry is kept so sc231ai_remove() can take the file down. */
+static void sc231ai_debugfs_init(struct sc231ai *sensor)
+{
+	sensor->debugfs_regs = debugfs_create_file("sc231ai_regs", 0444, NULL,
+						   sensor, &sc231ai_regs_fops);
 }
 
 static int sc231ai_probe(struct i2c_client *client)
@@ -586,8 +632,10 @@ static int sc231ai_probe(struct i2c_client *client)
 	pm_runtime_set_suspended(dev);
 	pm_runtime_enable(dev);
 	ret = v4l2_async_register_subdev_sensor(&sensor->sd);
-	if (!ret)
+	if (!ret) {
+		sc231ai_debugfs_init(sensor);
 		return 0;
+	}
 	pm_runtime_disable(dev);
 	v4l2_subdev_cleanup(&sensor->sd);
 entity:
@@ -604,6 +652,7 @@ static void sc231ai_remove(struct i2c_client *client)
 
 	v4l2_async_unregister_subdev(sd);
 	pm_runtime_disable(&client->dev);
+	debugfs_remove(sensor->debugfs_regs);
 	if (!pm_runtime_status_suspended(&client->dev))
 		sc231ai_suspend(&client->dev);
 	pm_runtime_set_suspended(&client->dev);

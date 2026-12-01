@@ -56,7 +56,12 @@ CONFIG_MTD_SPI_NAND=y
 CONFIG_MFD_SYSCON=y
 CONFIG_SYSCON_REBOOT_MODE=y
 CONFIG_WATCHDOG_OPEN_TIMEOUT=60
-CONFIG_CMDLINE="console=ttyS0,1152000 earlycon loglevel=7 mem=148M rdinit=/init"
+# loglevel=4, as the P1 Air fragment already has: every kernel message
+# at 1152000 baud is time the CPUs spend on the UART in flight, and the
+# ground's info-level lines are not worth that while flying. Warnings
+# and worse still reach the console; dmesg keeps everything.
+# The recovery kernel keeps loglevel=7 (its job is diagnosability).
+CONFIG_CMDLINE="console=ttyS0,1152000 earlycon loglevel=4 mem=148M rdinit=/init"
 CONFIG_CMDLINE_FORCE=y
 
 # P1 HDMI receiver status LED; other device trees leave SPI1 disabled.
