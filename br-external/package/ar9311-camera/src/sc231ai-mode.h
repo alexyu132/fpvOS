@@ -193,16 +193,4 @@ static const struct sc231ai_reg sc231ai_720p[] = {
 	{ 0x320b, 0xd0 },
 };
 
-/* UNVERIFIED: 2x2 binning table for 960x540 @ ~118 fps. EMPTY until the
- * probe (README.md section 5.3) finds the binning register(s). The
- * table, when filled, is written after sc231ai_1080p60 like sc231ai_720p
- * (same PLL, same 2 lanes, same line length unless the probe shows the
- * binned line time halves - Branch B). The mode entry in sc231ai.c
- * refuses to load while this table is empty. Do not fill this in from
- * a guess: a wrong binning write can leave the sensor streaming a crop
- * the VIF never recognises, or a 960x540 window of the array (a crop,
- * not binning) that silently violates the full-FOV constraint. */
-static const struct sc231ai_reg sc231ai_540p_bin[] = {
-};
-
 #endif
