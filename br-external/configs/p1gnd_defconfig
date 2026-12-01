@@ -5,6 +5,11 @@ BR2_aarch64=y
 BR2_TOOLCHAIN_BUILDROOT_MUSL=y
 BR2_KERNEL_HEADERS_6_18=y
 BR2_STATIC_LIBS=y
+# Building as root where chown is not permitted (restricted VM/container):
+# tar must not try to restore the tarballs' recorded owners (some are
+# uid 501 from a Mac packager) or every extraction fails. Host-side only;
+# target file ownership is set separately by Buildroot.
+BR2_TAR_OPTIONS="--no-same-owner"
 BR2_TARGET_GENERIC_HOSTNAME="fpvos-p1-gnd"
 BR2_TARGET_GENERIC_ISSUE="fpvOS P1 ground unit (experimental)"
 BR2_TARGET_GENERIC_ROOT_PASSWD="root"
