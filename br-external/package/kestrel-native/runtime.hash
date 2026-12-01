@@ -3,5 +3,8 @@
 # board, sha256, kestrel-gnd (KESTREL_PIN), ar_libre (AR_LIBRE_VERSION).
 # kestrel-native refuses any other file, and a line whose pins are not the
 # tree's. After moving either pin, rebuild both and put their sums here.
-ascent    36145414486d349aa6e89f59982a466036b9873c52a38126a7a36ae8589b89bc  73df1622f8c342943a08a982b2f457bd351aca3a  aa94f45394cc76be5fa2955f51bd003a532ac60c
-p1goggle  c62a152209f6f79e8f5b0b9a521c365e6e009e52e91f2f2ad8aa89b329e4e20b  73df1622f8c342943a08a982b2f457bd351aca3a  aa94f45394cc76be5fa2955f51bd003a532ac60c
+# NOTE: these sums are CROSS-BUILT-HOST (host cross toolchain, not the
+# pinned Docker environment 620c142a636c) - see output/kestrel-runtime/*.pins.
+# A pinned Docker rebuild is still needed for a byte-identical release image.
+ascent    e1cf4a0ddee98959753a998c8b767bec4c46b63b87b47408ece7aadbb25a31f5  3f588255ba31ea46282e066969adfdfbdefb8816  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
+p1goggle  0fcdc65ecd82990ddf4d7a7c13fd84896a9fee6a290bc1422202d1b4b8c967c8  3f588255ba31ea46282e066969adfdfbdefb8816  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
