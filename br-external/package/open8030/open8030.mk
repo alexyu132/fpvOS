@@ -6,8 +6,8 @@
 
 # Radio-chip firmware, independent of the Linux host SoC or application.
 # Board defconfigs select profile, transport, role and factory-data policy.
-OPEN8030_VERSION ?= 6efc12c99b81750f3dc48fb884157452ae91be36
-OPEN8030_SITE ?= https://github.com/gehee/Open8030.git
+OPEN8030_VERSION ?= f04e7e018d679d3794a70be37b6fec4609be9d22
+OPEN8030_SITE ?= https://github.com/alexyu132/Open8030.git
 OPEN8030_SITE_METHOD = git
 OPEN8030_CONFIG ?= $(call qstrip,$(BR2_PACKAGE_OPEN8030_CONFIG))
 

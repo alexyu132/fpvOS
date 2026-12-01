@@ -8,9 +8,9 @@
 # new pin needs its tarball's hash in the .hash file beside this one.
 # KESTREL_AIR_OVERRIDE_SRCDIR=/path/to/kestrel-air builds a local checkout instead,
 # KESTREL_AIR_SITE another copy of the repository.
-KESTREL_AIR_SITE ?= https://github.com/gehee/kestrel-air.git
+KESTREL_AIR_SITE ?= https://github.com/alexyu132/kestrel-air.git
 KESTREL_AIR_SITE_METHOD = git
-KESTREL_AIR_VERSION ?= 3a84d7e684de8232e9dbf82e7bd58538b8cbde78
+KESTREL_AIR_VERSION ?= 9fb217eb99f18767b3d6b80867463d5dddff2efd
 KESTREL_AIR_LICENSE = GPL-3.0 with an additional permission
 KESTREL_AIR_LICENSE_FILES = LICENSE LICENSE.exception
 KESTREL_AIR_DEPENDENCIES = ar-libre

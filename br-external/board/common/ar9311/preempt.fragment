@@ -1,0 +1,36 @@
+# Step 1: full preemption + 1 kHz tick, without PREEMPT_RT.
+#
+# Applies to: fpvOS br-external/board/common/ar9311 (Linux 6.18.36).
+# Base: fpvOS 473a058.
+# How to use: add this file to BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES in
+# p1gnd_defconfig / p1goggle_defconfig / p1air_source_defconfig, AFTER the
+# board fragment, then ./build.sh <board> config && ./build.sh <board>.
+# Verify every line landed: grep each CONFIG_ in
+# output/<board>/build/linux-custom/.config (a silently dropped line is a
+# fragment that did not apply — see recovery-kernel.sh for the same check).
+# Do NOT apply together with rt.fragment (step 2 replaces this file).
+
+# Preemptible kernel (low-latency desktop model): all kernel code outside a
+# critical section is preemptible. Bounds kernel-mode non-preemptible
+# sections to the longest spinlock-held section, instead of unbounded
+# (PREEMPT_NONE, the current effective setting — no CONFIG_PREEMPT* line
+# exists in linux.defconfig or any p1 fragment).
+CONFIG_PREEMPT=y
+# CONFIG_PREEMPT_NONE is not set
+# CONFIG_PREEMPT_VOLUNTARY is not set
+# CONFIG_PREEMPT_RT is not set
+
+# 1 ms tick (was 250 Hz / 4 ms by Kconfig default). Tightens SCHED_OTHER
+# wake-up and timeout granularity; hrtimers already give us microsecond
+# resolution, this is about the scheduler, not the timers.
+CONFIG_HZ_1000=y
+# CONFIG_HZ_250 is not set
+
+# Keep tickless idle. NO_HZ_FULL is deliberately NOT set: 2 CPUs, no spare
+# core to isolate (see README §2.4).
+CONFIG_NO_HZ_IDLE=y
+# CONFIG_NO_HZ_FULL is not set
+
+# Already y in linux.defconfig; kept explicit because the whole point of
+# this fragment (microsecond sleeps, hrtimer wake-ups) depends on it.
+CONFIG_HIGH_RES_TIMERS=y
