@@ -241,6 +241,11 @@
 	status = "okay";
 	memory-region = <&codec_memory>;
 	firmware-name = "artosyn/p1-goggle-chagall.bin";
+	/* The VPU encoder: the DVR strip combine re-encodes the joined
+	   picture on-device (kestrel-export --combine). The air unit sets
+	   this; without it /dev/video1 never appears and find_hevc_encoder()
+	   finds nothing, so export and combine both refuse. */
+	artosyn,enable-encoder;
 };
 
 &adc { status = "okay"; };
