@@ -509,11 +509,35 @@ static int sc231ai_parse_mode(struct sc231ai *sensor)
  * the driver's own I2C read, under the sensor lock. Read-only; safe
  * while streaming. /sys/kernel/debug/sc231ai_regs. Compare with the
  * recovered table: any register the table does not explain is a
- * binning candidate. */
+ * binning candidate.
+ *
+ * Stock-library reverse engineering (round3/stock/sc231ai-binning.md):
+ * the SC231AI library has exactly one mode table (1080p60, 153 writes)
+ * and NO binning register anywhere — but the sibling SC2210 on the
+ * same image has a vendor 960x540 full-window mode driven by five
+ * registers that appear only in that mode. INFERRED candidates for
+ * SC231AI (different sensor — unproven, read them first, never assume):
+ *   0x3215 = 0x31, 0x3220 = 0x17, 0x5900 = 0x01, 0x5901 = 0x04,
+ *   0x5000 = 0x4e (0x0e in all 1080p tables).
+ * The 0x5000 and 0x5900 banks are dumped for exactly those three;
+ * 0x3215/0x3220 are already in the 0x3200 bank.
+ *
+ * On-device test plan (bench only, never in a shipped build — this
+ * probe writes nothing): stream a test pattern, group-hold via
+ * 0x3812 (0x00 hold, 0x30 release), then one register at a time —
+ * output-size registers first (0x3208/0x3209 = 0x03c0,
+ * 0x320a/0x320b = 0x021c, 0x3211/0x3213 = 0x02), then one candidate
+ * at a time. Watch (a) whether the VIF still recognises frames,
+ * (b) full FOV (grid spacing doubles, edges visible) vs a crop, and
+ * (c) summed (binning: ~2x brighter, lower noise) vs decimated
+ * (skipping: same brightness, aliasing). If binning works, 118 fps
+ * needs VTS ~= 572 lines — only if the binned line time stays 2240
+ * cycles; measure the actual line time first. */
 static int sc231ai_regs_show(struct seq_file *m, void *v)
 {
 	struct sc231ai *sensor = m->private;
-	static const unsigned int lo[] = { 0x3200, 0x3300, 0x3600, 0x3800 };
+	static const unsigned int lo[] = { 0x3200, 0x3300, 0x3600, 0x3800,
+					     0x5000, 0x5900 };
 	int ret = mutex_lock_interruptible(&sensor->lock);
 	if (ret)
 		return ret;
