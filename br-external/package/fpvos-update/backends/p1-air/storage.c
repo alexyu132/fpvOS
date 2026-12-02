@@ -141,7 +141,7 @@ int p1_stock(void)
         !token(cmdline,"root=/dev/ubiblock0_0")) return -1;
     if (p1_read("/usr/usrdata/sdk_version.json",version,sizeof(version)) &&
         p1_read("/etc/fpvos-stock-version",version,sizeof(version))) return -1;
-    return strstr(version,"P1_SKY") && strstr(version,"1.0.44.rel") ? 1 : -1;
+    return strstr(version,"P1_SKY") && (strstr(version,"1.0.44.rel") || strstr(version,"2.1.2.rel")) ? 1 : -1;
 }
 
 int p1_mtd(const char *name, unsigned offset, unsigned size, unsigned *number)
