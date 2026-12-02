@@ -1,0 +1,36 @@
+From: fpvOS developers
+Subject: [PATCH] media: wave5: halve the decoder bitstream ring buffer
+
+The decoder bitstream ring is sized at 4x the OUTPUT buffer's sizeimage,
+i.e. 2 MiB per strip decoder (512 KiB sizeimage) and 16 MiB for the main
+decoder (4 MiB sizeimage). That is 10 MiB of the 107 MiB codec region at
+5 strips (8 MiB at 4), and 16 MiB of the main decoder's 74.9 MiB link-up
+peak. The ring is a circular buffer with a free-space check before every
+write (wave5_vpu_dec_fill_ringbuffer breaks with the source buffer
+unconsumed when remain_size < src_size, and device_run retries later),
+so it can never overflow: a smaller ring only means backpressure sooner,
+never silent loss.
+
+2x still holds two maximum-size packets. The feeder has one OUTPUT
+buffer per decoder instance, so at most one maximum-size packet is ever
+in flight to the ring; the ring drains as the firmware decodes
+(~1.3 ms per strip), so two slots cover a full frame of firmware stall
+before the feeder defers. Worst case under a longer stall: the feeder
+stalls, the strip's pending queue hits its age/bytes cap, and the strip
+waits for a keyframe (stale rows ~0.3-0.5 s) — the same failure mode as
+a full 4x ring under a 4-packet stall, just reached two packets sooner.
+
+Saves 5.0 MiB of codec region at 5 strips (2.0 -> 1.0 MiB per strip
+decoder) and 8.0 MiB off the main decoder's link-up peak (16 -> 8 MiB).
+
+--- a/drivers/media/platform/chips-media/wave5/wave5-vpu-dec.c
++++ b/drivers/media/platform/chips-media/wave5/wave5-vpu-dec.c
+@@ -1349,7 +1349,7 @@ static int wave5_vpu_dec_allocate_ring_buffer(struct vpu_instance *inst)
+ 	int ret;
+ 	struct vpu_buf *ring_buffer = &inst->bitstream_vbuf;
+ 
+-	ring_buffer->size = ALIGN(inst->src_fmt.plane_fmt[0].sizeimage, 1024) * 4;
++	ring_buffer->size = ALIGN(inst->src_fmt.plane_fmt[0].sizeimage, 1024) * 2;
+ 	ret = wave5_vdi_allocate_dma_memory(inst->dev, ring_buffer);
+ 	if (ret) {
+ 		dev_dbg(inst->dev->dev, "%s: allocate ring buffer of size %zu fail: %d\n",
