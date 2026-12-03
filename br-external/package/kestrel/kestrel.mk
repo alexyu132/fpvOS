@@ -34,7 +34,7 @@ KESTREL_LICENSE = GPL-3.0
 KESTREL_LICENSE_FILES = LICENSE
 
 # The pin. Written by scripts/release.sh at release time - a tag from then on.
-KESTREL_PIN = 9f9a0e0459ebb60b4e8be4f7c313d42a8a4ba8d3
+KESTREL_PIN = f2dca97c30e2abef18d33e4cbf26fcdcc5b5c779
 
 # Precedence: an explicit KESTREL_VERSION, then a requested branch, then the pin.
 ifeq ($(origin KESTREL_VERSION),undefined)
