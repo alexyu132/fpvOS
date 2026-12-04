@@ -1,5 +1,5 @@
 # Locally computed: the tarball Buildroot generates from the pinned commit
 # (update with KESTREL_AIR_VERSION), and the licence files in it
-sha256  48d1918e6ec4cf25b0296631e97354c82c70b188bf443c0d62cfb91c65224fef  kestrel-air-0b1ec2f6405a2543392eb9cbb66940a0f50823a1-git4.tar.gz
+sha256  186ad65da47c9ddf768e920257822886bd1f4b8c6eb4a5925ccfe983885c4e85  kestrel-air-786c45fad497c84416840cca5a3cdee2655ea713-git4.tar.gz
 sha256  3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  LICENSE
 sha256  fd55bec547d403247c79c4e2da0cdc80de1530febf7d3c2cd0acc30db457134c  LICENSE.exception
