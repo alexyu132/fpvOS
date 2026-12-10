@@ -115,7 +115,7 @@
        "enable": false,
        "range": {
         "low": "5",
-        "high": "20"
+        "high": "40"
        },
        "threshold": {
         "low": 0,
