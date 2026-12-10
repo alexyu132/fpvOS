@@ -1,4 +1,4 @@
 # Locally computed (Buildroot git archive and packaged license files)
-sha256  be6a8126a3715cfa33b1ed7829024b1a9ed2cb5579afe82b3bc5ab903bc88762  open8030-f04e7e018d679d3794a70be37b6fec4609be9d22-git4.tar.gz
+sha256  1073ff6cbb81a16425be5d7cf0f2a3f11ddbae9221ec58c5b92f67ddc6c781f0  open8030-054ebb08e01c3e373a7c00866cf40b0af1fa75c0-git4.tar.gz
 sha256  22849c80336e82893adf6191dbc313766162b24c7c551fcacf302a4a8dfea094  LICENSE
 sha256  e61b16f0f89fbbede0a6dcf4d05bbeb8e7eb0291e7db610a960259998c427fbf  THIRD_PARTY.md
