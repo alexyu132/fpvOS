@@ -1,0 +1,179 @@
+From: fpvOS developers
+Subject: [PATCH] media: v4l2-mem2mem: run the job worker at SCHED_FIFO 25
+
+After a codec job finishes in IRQ context, v4l2_m2m_job_finish()
+queues job_work on the system workqueue to start the next job.
+SCHED_OTHER there meant the next Wave5 encode/decode start waited
+behind every FIFO thread (radio, screen, strips) and all other
+workqueue work, adding load-dependent latency between jobs.
+
+Give each m2m device its own kthread worker (v4l2-m2m/<n>) at
+SCHED_FIFO 25: below the radio (40) and screen/send (30) threads,
+above the strip feeders (20) that queue work for it.  No CPU
+affinity; priorities only.  sched_set_fifo() is fixed at 50 and
+sched_set_fifo_low() at 1, so the priority is set with
+sched_setattr_nocheck(), which is EXPORT_SYMBOL_GPL in 6.18
+(sched_setscheduler() is not exported).  Worker creation failure is
+propagated from v4l2_m2m_init(), which already returns ERR_PTR on
+failure and whose callers already check IS_ERR().
+
+kthread_queue_work() is IRQ-safe (irqsave spinlock plus wakeup) and
+coalesces like schedule_work() when already pending; re-queueing
+from within the work (device_run finishing synchronously) works
+because the worker unlinks the work before running it.  device_run
+itself is unchanged and already ran in process context from the
+workqueue, sleeping on mutexes and runtime PM as it does now; it
+also still runs directly in the caller's context from
+v4l2_m2m_try_schedule(), as before.
+
+v4l2_m2m_release() previously just freed the context, leaving a
+pending job_work to run on freed memory.  It now cancels a pending
+job start (teardown must not start a new job), waits for one already
+executing, destroys the worker, and only then frees.  A job already
+running in hardware remains the driver's to quiesce before release,
+as before.
+
+The only mem2mem user in these kernels is Wave5 (one encoder and one
+decoder device; the decoder serves the strip and main instances, the
+encoder serves DVR on the ground unit and the camera encode on the
+air unit).  An idle worker is a blocked thread; nothing polls.
+
+--- a/drivers/media/v4l2-core/v4l2-mem2mem.c
++++ b/drivers/media/v4l2-core/v4l2-mem2mem.c
+@@ -9,9 +9,12 @@
+  * Pawel Osciak, <pawel@osciak.com>
+  * Marek Szyprowski, <m.szyprowski@samsung.com>
+  */
++#include <linux/atomic.h>
++#include <linux/kthread.h>
+ #include <linux/module.h>
+ #include <linux/sched.h>
+ #include <linux/slab.h>
++#include <uapi/linux/sched/types.h>
+ 
+ #include <media/media-device.h>
+ #include <media/videobuf2-v4l2.h>
+@@ -87,7 +90,8 @@
+  * @curr_ctx:		currently running instance
+  * @job_queue:		instances queued to run
+  * @job_spinlock:	protects job_queue
+- * @job_work:		worker to run queued jobs.
++ * @job_worker:	kthread worker running queued jobs at SCHED_FIFO 25.
++ * @job_work:		work to run queued jobs on @job_worker.
+  * @job_queue_flags:	flags of the queue status, %QUEUE_PAUSED.
+  * @m2m_ops:		driver callbacks
+  */
+@@ -105,7 +109,8 @@
+ 
+ 	struct list_head	job_queue;
+ 	spinlock_t		job_spinlock;
+-	struct work_struct	job_work;
++	struct kthread_worker	*job_worker;
++	struct kthread_work	job_work;
+ 	unsigned long		job_queue_flags;
+ 
+ 	const struct v4l2_m2m_ops *m2m_ops;
+@@ -399,7 +404,7 @@
+  * v4l2_m2m_device_run_work() - run pending jobs for the context
+  * @work: Work structure used for scheduling the execution of this function.
+  */
+-static void v4l2_m2m_device_run_work(struct work_struct *work)
++static void v4l2_m2m_device_run_work(struct kthread_work *work)
+ {
+ 	struct v4l2_m2m_dev *m2m_dev =
+ 		container_of(work, struct v4l2_m2m_dev, job_work);
+@@ -459,10 +464,15 @@
+ 	__v4l2_m2m_try_queue(m2m_dev, m2m_ctx);
+ 
+ 	/*
+-	 * We might be running in atomic context,
+-	 * but the job must be run in non-atomic context.
++	 * We might be running in atomic context (job_finish from the
++	 * codec IRQ), but the job must be run in non-atomic context.
++	 * kthread_queue_work() is IRQ-safe: an irqsave spinlock and a
++	 * wakeup, and it coalesces like schedule_work() when the work
++	 * is already pending.  Re-queueing from within the work itself
++	 * (device_run finishing synchronously) also works: the worker
++	 * unlinks the work before running it.
+ 	 */
+-	schedule_work(&m2m_dev->job_work);
++	kthread_queue_work(m2m_dev->job_worker, &m2m_dev->job_work);
+ }
+ 
+ /*
+@@ -1190,9 +1200,28 @@
+ EXPORT_SYMBOL_GPL(v4l2_m2m_register_media_controller);
+ #endif
+ 
++static atomic_t v4l2_m2m_job_worker_id;
++
+ struct v4l2_m2m_dev *v4l2_m2m_init(const struct v4l2_m2m_ops *m2m_ops)
+ {
++	/*
++	 * SCHED_FIFO 25 for the job worker: on fpvOS the next codec job
++	 * is started from here after the previous one finishes in IRQ
++	 * context, and on the system workqueue (SCHED_OTHER) that start
++	 * waited behind every FIFO thread and all other workqueue work.
++	 * 25 sits below the radio (40) and the screen/send threads (30)
++	 * and above the strip feeders (20), so a job start preempts the
++	 * feeders that queue work for it but never the radio or display.
++	 * sched_set_fifo() is fixed at 50 and sched_set_fifo_low() at 1;
++	 * sched_setattr_nocheck() (EXPORT_SYMBOL_GPL) is the exported
++	 * way to ask for a specific priority from kernel context.
++	 */
++	static const struct sched_attr job_worker_attr = {
++		.sched_policy = SCHED_FIFO,
++		.sched_priority = 25,
++	};
+ 	struct v4l2_m2m_dev *m2m_dev;
++	int ret;
+ 
+ 	if (!m2m_ops || WARN_ON(!m2m_ops->device_run))
+ 		return ERR_PTR(-EINVAL);
+@@ -1205,7 +1234,24 @@
+ 	m2m_dev->m2m_ops = m2m_ops;
+ 	INIT_LIST_HEAD(&m2m_dev->job_queue);
+ 	spin_lock_init(&m2m_dev->job_spinlock);
+-	INIT_WORK(&m2m_dev->job_work, v4l2_m2m_device_run_work);
++	kthread_init_work(&m2m_dev->job_work, v4l2_m2m_device_run_work);
++
++	/* No CPU affinity: priorities only, the worker floats. */
++	m2m_dev->job_worker = kthread_run_worker(0, "v4l2-m2m/%d",
++			atomic_inc_return(&v4l2_m2m_job_worker_id));
++	if (IS_ERR(m2m_dev->job_worker)) {
++		ret = PTR_ERR(m2m_dev->job_worker);
++		kfree(m2m_dev);
++		return ERR_PTR(ret);
++	}
++
++	ret = sched_setattr_nocheck(m2m_dev->job_worker->task,
++				    &job_worker_attr);
++	if (ret) {
++		kthread_destroy_worker(m2m_dev->job_worker);
++		kfree(m2m_dev);
++		return ERR_PTR(ret);
++	}
+ 
+ 	return m2m_dev;
+ }
+@@ -1213,6 +1259,20 @@
+ 
+ void v4l2_m2m_release(struct v4l2_m2m_dev *m2m_dev)
+ {
++	if (!m2m_dev)
++		return;
++
++	/*
++	 * Cancel, not flush, a pending job start: release is teardown,
++	 * so a queued try_run must not start a new job on a device that
++	 * is going away.  Cancel still waits for a try_run already
++	 * executing.  Destroy then flushes (nothing left) and stops the
++	 * worker before the context it dereferences is freed.  A job
++	 * already running in hardware is the driver's to quiesce before
++	 * release, as before: its completion would queue work here.
++	 */
++	kthread_cancel_work_sync(&m2m_dev->job_work);
++	kthread_destroy_worker(m2m_dev->job_worker);
+ 	kfree(m2m_dev);
+ }
+ EXPORT_SYMBOL_GPL(v4l2_m2m_release);

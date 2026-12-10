@@ -1,0 +1,165 @@
+From: fpvOS developers
+Subject: [PATCH] mmc: dw_mmc: run SDIO IRQs on the ksdioirqd thread at FIFO 50
+
+dw_mmc set MMC_CAP2_SDIO_IRQ_NOTHREAD, so the radio's SDIO interrupt
+went hardirq -> sdio_signal_irq() -> schedule_work() on the system
+workqueue at SCHED_OTHER.  The work then claimed the host and ran the
+arlink handler, which only notes the RX length / TX room the chip
+offered and wakes the FIFO 50 arlink-sdio-rx reader.  The noting step
+itself waited behind every FIFO thread and all other workqueue work,
+adding unbounded, load-dependent latency to every radio grant.
+
+Drop NOTHREAD and signal the ksdioirqd thread from hardirq with
+mmc_signal_sdio_irq() instead, and raise that thread from
+sched_set_fifo_low() (FIFO 1) to sched_set_fifo() (FIFO 50, matching
+the reader it wakes and the kernel IRQ-thread priority).  The thread
+claims the host, runs the same handler, re-enables the interrupt and
+sleeps with MAX_SCHEDULE_TIMEOUT; ack_sdio_irq is only used by the
+NOTHREAD work path and is kept for completeness.
+
+enable_sdio_irq() has to change with it.  The old implementation ran
+dw_mci_prepare_sdio_irq() (clock low-power toggle via an UPD_CLK
+command; mci_send_cmd() polls for up to 500 ms) and a runtime-PM
+get/put on every call.  That was safe when NOTHREAD called it once at
+claim and once at release, but mmc_signal_sdio_irq() calls it with
+enb == 0 from hardirq, and the IRQ thread calls it with enb == 1
+after every interrupt: the UPD_CLK would clobber in-flight commands
+from hardirq, and the PM reference would leak on every spurious
+wakeup.  Now a hardirq disable only masks the interrupt (the
+irqsave INTMASK toggle that was already irq-safe), the preparation
+and PM reference are taken on the first enable and held while the
+IRQ is claimed -- the same steady state the NOTHREAD claim path
+held -- and they are released by the thread's exit disable, which
+runs in process context after the claim count reaches zero.  A
+hardirq disable racing teardown only masks.
+
+On these boards the only SDIO host is the radio (mmc0, cap-sdio-irq,
+no-sd/no-mmc); the SD slot (mmc1) is no-sdio and never claims an SDIO
+IRQ, so it gets no thread.  No CPU affinity anywhere: priorities
+only.
+
+--- a/drivers/mmc/host/dw_mmc.c
++++ b/drivers/mmc/host/dw_mmc.c
+@@ -21,6 +21,7 @@
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/preempt.h>
+ #include <linux/prandom.h>
+ #include <linux/seq_file.h>
+ #include <linux/slab.h>
+@@ -1695,19 +1696,47 @@
+ 	spin_unlock_irqrestore(&host->irq_lock, irqflags);
+ }
+ 
++/*
++ * SDIO IRQs run on the ksdioirqd thread (MMC_CAP2_SDIO_IRQ_NOTHREAD is
++ * never set), so this is called from three contexts:
++ *
++ *  - hardirq, via mmc_signal_sdio_irq(): enb == 0 must only mask the
++ *    interrupt.  dw_mci_prepare_sdio_irq() issues an UPD_CLK command
++ *    (mci_send_cmd() polls for up to 500 ms and would clobber an
++ *    in-flight command), so it must never run here.
++ *  - the IRQ thread, before it sleeps: enb == 1, after every interrupt.
++ *    The clock low-power preparation and the runtime-PM reference are
++ *    taken on the first enable only and held while the IRQ is claimed,
++ *    as the old NOTHREAD claim path held them; re-preparing and taking
++ *    another reference per interrupt would churn the clock and leak
++ *    references on spurious wakeups.
++ *  - the IRQ thread on exit, after sdio_card_irq_put() has dropped the
++ *    claim count to zero: enb == 0 in process context, where the
++ *    preparation and reference are released.  A hardirq disable racing
++ *    teardown still sees in_interrupt() and only masks.
++ */
+ static void dw_mci_enable_sdio_irq(struct mmc_host *mmc, int enb)
+ {
+ 	struct dw_mci_slot *slot = mmc_priv(mmc);
+ 	struct dw_mci *host = slot->host;
+ 
+-	dw_mci_prepare_sdio_irq(slot, enb);
+-	__dw_mci_enable_sdio_irq(slot, enb);
++	if (enb) {
++		if (!test_and_set_bit(DW_MMC_CARD_SDIO_IRQ_PREPARED,
++				      &slot->flags)) {
++			dw_mci_prepare_sdio_irq(slot, true);
++			/* Avoid runtime suspending while SDIO IRQ is claimed */
++			pm_runtime_get_noresume(host->dev);
++		}
++		__dw_mci_enable_sdio_irq(slot, 1);
++		return;
++	}
+ 
+-	/* Avoid runtime suspending the device when SDIO IRQ is enabled */
+-	if (enb)
+-		pm_runtime_get_noresume(host->dev);
+-	else
++	__dw_mci_enable_sdio_irq(slot, 0);
++	if (!in_interrupt() && !sdio_irq_claimed(mmc) &&
++	    test_and_clear_bit(DW_MMC_CARD_SDIO_IRQ_PREPARED, &slot->flags)) {
++		dw_mci_prepare_sdio_irq(slot, false);
+ 		pm_runtime_put_noidle(host->dev);
++	}
+ }
+ 
+ static void dw_mci_ack_sdio_irq(struct mmc_host *mmc)
+@@ -2917,8 +2946,11 @@
+ 		if (pending & SDMMC_INT_SDIO(slot->sdio_id)) {
+ 			mci_writel(host, RINTSTS,
+ 				   SDMMC_INT_SDIO(slot->sdio_id));
+-			__dw_mci_enable_sdio_irq(slot, 0);
+-			sdio_signal_irq(slot->mmc);
++			/*
++			 * Masks the SDIO interrupt (enable_sdio_irq(0))
++			 * and wakes the ksdioirqd thread.
++			 */
++			mmc_signal_sdio_irq(slot->mmc);
+ 		}
+ 
+ 	}
+@@ -2995,9 +3025,13 @@
+ 	if (!mmc->f_max)
+ 		mmc->f_max = DW_MCI_FREQ_MAX;
+ 
+-	/* Process SDIO IRQs through the sdio_irq_work. */
+-	if (mmc->caps & MMC_CAP_SDIO_IRQ)
+-		mmc->caps2 |= MMC_CAP2_SDIO_IRQ_NOTHREAD;
++	/*
++	 * Process SDIO IRQs on the ksdioirqd thread, signalled from
++	 * hardirq by mmc_signal_sdio_irq().  The NOTHREAD workqueue path
++	 * is incompatible with that signal (nothing would schedule
++	 * sdio_irq_work), so clear the cap even if platform data set it.
++	 */
++	mmc->caps2 &= ~MMC_CAP2_SDIO_IRQ_NOTHREAD;
+ 
+ 	return 0;
+ }
+--- a/drivers/mmc/host/dw_mmc.h
++++ b/drivers/mmc/host/dw_mmc.h
+@@ -580,6 +580,7 @@
+ #define DW_MMC_CARD_NO_LOW_PWR	2
+ #define DW_MMC_CARD_NO_USE_HOLD 3
+ #define DW_MMC_CARD_NEEDS_POLL	4
++#define DW_MMC_CARD_SDIO_IRQ_PREPARED 5
+ 	int			id;
+ 	int			sdio_id;
+ };
+--- a/drivers/mmc/core/sdio_irq.c
++++ b/drivers/mmc/core/sdio_irq.c
+@@ -142,7 +142,16 @@
+ 	unsigned long period, idle_period;
+ 	int ret;
+ 
+-	sched_set_fifo_low(current);
++	/*
++	 * FIFO 50, not fifo_low: on fpvOS this thread is the radio's
++	 * interrupt path -- it claims the host and runs the SDIO
++	 * handler that notes RX/TX grants and wakes the FIFO 50
++	 * arlink-sdio-rx reader.  At fifo_low (1) every userspace FIFO
++	 * thread (radio, screen, strips) would preempt the grant
++	 * noting itself.  50 matches the reader it wakes and the
++	 * kernel IRQ-thread priority.
++	 */
++	sched_set_fifo(current);
+ 
+ 	/*
+ 	 * We want to allow for SDIO cards to work even on non SDIO
