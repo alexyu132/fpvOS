@@ -42,6 +42,23 @@ def configure(config):
         broadcast[direction].update(tintlv_len=12, tintlv_num=2, bandwidth="5")
     broadcast["rx"].update(enable_tintlv=True, rx_mode="2T2R_STBC")
     broadcast["tx"].update(retx_count=100, tx_mode="2TX_STBC")
+    # The link profiles, in the ground config's order (link-profiles.py:
+    # 0 LOW LATENCY, 1 BALANCED, 2 QUALITY), starting on BALANCED. Only
+    # the resend cap differs: LOW LATENCY drops a broadcast block stalled
+    # 2 TDD frames and keeps retransmission off for 4, instead of the
+    # retx_count=100 watchdog above effectively never tripping; BALANCED
+    # and QUALITY carry no cap, so they run as stock. The ground sends
+    # its Link Profile selection to kestrel-air (KA_CMD_LINK_PROFILE),
+    # which switches this radio live (request 0x0c5a0038); the error
+    # rule and MCS ceiling stay the ground radio's alone.
+    basic["ap"]["mcs"]["slot"]["open8030"] = {
+        "profile": 1,
+        "profiles": [
+            {"name": "lowlatency", "retx": {"cap_frames": 2, "off_frames": 4}},
+            {"name": "balanced"},
+            {"name": "quality"},
+        ],
+    }
     basic["power"]["pwr_init"] = 23
     basic["power"].pop("pwr_offset", None)
     config["sync_config"]["enable"] = 0

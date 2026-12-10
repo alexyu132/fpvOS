@@ -2,11 +2,15 @@
 """Add the link profiles to the ground radio config the build made.
 
 The profiles differ only in Open8030's own rules (Open8030
-docs/configuration.md, dev.mcs.slot.open8030): the errored-frame rule and the
-40 MHz MCS cap. All three go into the one config, as open8030.profiles, in
-kestrel-gnd's RADIO > Link Profile order (0 LOW LATENCY, 1 BALANCED, 2
-QUALITY); the radio starts on BALANCED and kestrel-gnd switches it live with
-request 0x0c5a0038, no restart.
+docs/configuration.md, dev.mcs.slot.open8030): the errored-frame rule, the
+40 MHz MCS cap and LOW LATENCY's resend cap. All three go into the one
+config, as open8030.profiles, in kestrel-gnd's RADIO > Link Profile order
+(0 LOW LATENCY, 1 BALANCED, 2 QUALITY); the radio starts on BALANCED and
+kestrel-gnd switches it live with request 0x0c5a0038, no restart. The air
+unit's config carries the same three profiles with only the resend cap
+differing (p1-air-radio-config/configure.py), so the cap bounds the video
+downlink too: kestrel-gnd sends the selection to kestrel-air, which
+switches its radio the same way.
 
   link-profiles.py <open8030.json> <out.json>
 """
