@@ -1,0 +1,177 @@
+From: fpvOS developers
+Subject: [PATCH] media: ar-cvisp, ar-isp: TEMPORARY debug540 register pokes
+
+Run 26 bench only, REMOVE with the ground debug menu once the
+scaler/binned question is answered. Defaults are the scaler540
+behaviour word for word; pokes are opt-in from the ground
+(VIDEO > 540 Debug / Scaler Ratio / Scaler Enable / Scaler
+Out, KA_CMD_DEBUG540) and read at configure/pipeline start:
+
+- ar-cvisp scaler_ratio preset: 0 template 2:1 0x08000800,
+  1 = 1:1 0x04000400, 2 = 2:1 explicit, 3 = 4:1 0x10001000.
+- ar-cvisp scaler_enable preset: 0 vendor OR 0x0f0f0f,
+  1 port 0 only OR 0x010101, 2 none (clear 0x0f0f0f),
+  3 all (write 0x00ffffff).
+- ar-cvisp scaler_outgeom preset: 0 = 960x540, 1 = 1920x1080,
+  2 = 960x544 (0x8008/0x8010 + port-out words, chroma halved).
+- width_lie (ar-cvisp + ar-isp): declare the binned 960x544
+  sensor frame as 1920x544; VIF still frames the real lines.
+  Capture reports 1920x544, encoder centre-crops 960x540.
+
+Applied registers are logged with readbacks (the scaler540
+line plus a debug540 pokes line; width-lie lines in both
+drivers). Fail-fast to 1080p60 on stall is the consumer's,
+unchanged.
+
+Upstream: not submitted
+
+diff -ruN a/overlay/drivers/media/artosyn/ar-cvisp.c b/overlay/drivers/media/artosyn/ar-cvisp.c
+--- a/overlay/drivers/media/artosyn/ar-cvisp.c
++++ b/overlay/drivers/media/artosyn/ar-cvisp.c
+@@ -281,6 +281,37 @@
+ MODULE_PARM_DESC(scaler540,
+ 		 "960x540 output from 1920x1080 input via the dvp_scaler 2:1 template (default off); read at configure");
+ 
++/* TEMPORARY debug540 register pokes (run 26 bench, ground VIDEO >
++ * 540 Debug / Scaler Ratio / Scaler Enable / Scaler Out; REMOVE with
++ * the debug menu once the scaler/binned question is answered).
++ * Presets read at configure, only under scaler540 (width_lie aside);
++ * defaults are the scaler540 behaviour above exactly:
++ * scaler_ratio:  0 template 2:1 (0x08000800), 1 = 1:1 (0x04000400),
++ *                2 = 2:1 explicit (same word, named), 3 = 4:1
++ *                (0x10001000, out geometry unchanged: a mismatch
++ *                poke, to see whether ratio alone moves anything).
++ * scaler_enable: 0 vendor OR 0x0f0f0f, 1 port 0 only (OR 0x010101),
++ *                2 none (clear 0x0f0f0f), 3 all (write 0x00ffffff).
++ * scaler_outgeom: 0 = 960x540, 1 = 1920x1080, 2 = 960x544 (the
++ *                0x8008/0x8010 and port-out words; chroma port
++ *                halves it). Capture node still reports 960x540.
++ * width_lie:     declare the binned 960x544 sensor frame as
++ *                1920x544 here and in ar-isp (its own parameter);
++ *                the VIF still frames the real 960-wide lines.
++ */
++static uint scaler_ratio;
++module_param(scaler_ratio, uint, 0644);
++MODULE_PARM_DESC(scaler_ratio, "TEMPORARY debug540 ratio preset 0-3 (default 0 template)");
++static uint scaler_enable;
++module_param(scaler_enable, uint, 0644);
++MODULE_PARM_DESC(scaler_enable, "TEMPORARY debug540 enable preset 0-3 (default 0 vendor)");
++static uint scaler_outgeom;
++module_param(scaler_outgeom, uint, 0644);
++MODULE_PARM_DESC(scaler_outgeom, "TEMPORARY debug540 out-geom preset 0-2 (default 0 960x540)");
++static bool width_lie;
++module_param(width_lie, bool, 0644);
++MODULE_PARM_DESC(width_lie, "TEMPORARY debug540: declare binned 960x544 as 1920x544 (default off)");
++
+ struct ar_cvisp_buffer {
+ 	struct vb2_v4l2_buffer vb;
+ 	struct list_head list;
+@@ -361,6 +392,9 @@
+ 		   ar_frame_geom_accepted(fmt.width, fmt.height)) {
+ 		*w = fmt.width;
+ 		*h = fmt.height;
++		if (width_lie && fmt.width == AR_FRAME_BIN544_W &&
++		    fmt.height == AR_FRAME_BIN544_H)
++			*w = AR_FRAME_REF_W;	/* TEMPORARY debug540 */
+ 		if (scaler540 && fmt.width == AR_FRAME_REF_W &&
+ 		    fmt.height == AR_FRAME_REF_H) {
+ 			*w = AR_FRAME_BIN_W;
+@@ -700,25 +734,41 @@
+  */
+ static void ar_cvisp_scaler540_apply(struct ar_cvisp *cv)
+ {
+-	/* Port out geometries: luma 960x540, chroma 480x270, then the
+-	 * plane ports at the luma half. Port 3's is its template value. */
+-	static const u32 out[4] = {
+-		0x021c03c0, 0x010e01e0, 0x021c03c0, 0x021c03c0,
++	/* TEMPORARY debug540 presets (parameters above); preset 0 is
++	 * this function's original behaviour word for word. */
++	static const u32 ratio_preset[4] = {
++		0x08000800, 0x04000400, 0x08000800, 0x10001000,
++	};
++	static const u32 out_preset[3][4] = {
++		{ 0x021c03c0, 0x010e01e0, 0x021c03c0, 0x021c03c0 },
++		{ 0x04380780, 0x021c03c0, 0x04380780, 0x04380780 },
++		{ 0x022003c0, 0x011001e0, 0x022003c0, 0x022003c0 },
+ 	};
++	const u32 ratio = ratio_preset[scaler_ratio & 3];
++	const u32 *out = out_preset[scaler_outgeom % 3];
+ 	u32 en;
+ 
+-	writel(0x021c03c0, cv->base + AR_CVISP_OUT_SIZE);
+-	writel(0x021c03c0, cv->base + AR_CVISP_OUT_SIZE2);
++	writel(out[0], cv->base + AR_CVISP_OUT_SIZE);
++	writel(out[0], cv->base + AR_CVISP_OUT_SIZE2);
+ 	for (unsigned int port = 0; port < 4; port++) {
+ 		u32 base = 0x802c + port * 0x28;
+ 
+-		writel(0x08000800, cv->base + base + 0x0c);	/* ratio 2:1 */
++		writel(ratio, cv->base + base + 0x0c);	/* ratio */
+ 		writel(0x3ffffc00, cv->base + base + 0x10);	/* phase */
+ 		writel(0x3ffffc00, cv->base + base + 0x14);
+ 		writel(out[port], cv->base + base + 0x18);	/* out h|w */
+ 	}
+-	en = readl(cv->base + 0x8024) | 0x0f0f0f;
++	en = readl(cv->base + 0x8024);
++	switch (scaler_enable & 3) {
++	case 1:  en |= 0x010101; break;
++	case 2:  en &= ~0x0f0f0fu; break;
++	case 3:  en = 0x00ffffff; break;
++	default: en |= 0x0f0f0f; break;
++	}
+ 	writel(en, cv->base + 0x8024);
++	dev_info(cv->dev,
++		 "debug540 pokes: ratio preset %u enable preset %u outgeom preset %u\n",
++		 scaler_ratio, scaler_enable, scaler_outgeom);
+ 
+ 	dev_info(cv->dev,
+ 		 "scaler540: in 0x%08x out 0x%08x out2 0x%08x en 0x%08x "
+@@ -755,6 +805,14 @@
+ 	    ar_frame_geom_accepted(fmt.width, fmt.height)) {
+ 		cv->in_w = fmt.width;
+ 		cv->in_h = fmt.height;
++		if (width_lie && fmt.width == AR_FRAME_BIN544_W &&
++		    fmt.height == AR_FRAME_BIN544_H) {
++			/* TEMPORARY debug540 width-lie. */
++			cv->in_w = AR_FRAME_REF_W;
++			dev_info(cv->dev,
++				 "debug540 width-lie: sensor %ux%u declared %ux%u\n",
++				 fmt.width, fmt.height, cv->in_w, cv->in_h);
++		}
+ 	}
+ 	cv->scaler = scaler540 && cv->in_w == AR_FRAME_REF_W &&
+ 		     cv->in_h == AR_FRAME_REF_H;
+diff -ruN a/overlay/drivers/media/artosyn/ar-isp-main.c b/overlay/drivers/media/artosyn/ar-isp-main.c
+--- a/overlay/drivers/media/artosyn/ar-isp-main.c
++++ b/overlay/drivers/media/artosyn/ar-isp-main.c
+@@ -845,6 +845,16 @@
+ MODULE_PARM_DESC(binning_filter,
+ 		 "vendor binning_filter gate, ISP 0x3c40 bit 0 (default off); writable live");
+ 
++/* TEMPORARY debug540 width-lie (run 26 bench; REMOVE with the debug
++ * menu): declare the binned 960x544 sensor frame as 1920x544 at
++ * pipeline start - gate, remap, input_size and CFA geometry all take
++ * the lie; the VIF still frames the real 960-wide lines. Read at
++ * pipeline start. Default off is today's behaviour exactly. */
++static bool width_lie;
++module_param(width_lie, bool, 0644);
++MODULE_PARM_DESC(width_lie,
++		 "TEMPORARY debug540: declare binned 960x544 as 1920x544 (default off)");
++
+ /*
+  * Configure the block and arm its output, as one call for a driver that is
+  * bringing the whole chain up.
+@@ -872,6 +882,13 @@
+ 	}
+ 	dev_info(isp->dev, "pipeline start: VIF format %ux%u code 0x%04x\n",
+ 		 fmt.width, fmt.height, fmt.code);
++	if (width_lie && fmt.width == AR_FRAME_BIN544_W &&
++	    fmt.height == AR_FRAME_BIN544_H) {
++		dev_info(isp->dev,
++			 "debug540 width-lie: sensor %ux%u declared %ux%u\n",
++			 fmt.width, fmt.height, AR_FRAME_REF_W, fmt.height);
++		fmt.width = AR_FRAME_REF_W;
++	}
+ 	if (fmt.code != MEDIA_BUS_FMT_SBGGR10_1X10 &&
+ 	    fmt.code != MEDIA_BUS_FMT_SRGGB12_1X12) {
+ 		dev_err(isp->dev, "pipeline start: mbus code 0x%04x not accepted\n",
