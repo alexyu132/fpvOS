@@ -331,6 +331,8 @@ static int sc231ai_stream(struct v4l2_subdev *sd, int enable)
 	if (sensor->streaming == !!enable)
 		goto unlock;
 	if (!enable) {
+		dev_info(sd->dev, "stream off (%ux%u)\n",
+			 sensor->mode->width, sensor->mode->height);
 		ret = sc231ai_write(sensor, 0x0100, 0);
 		sensor->streaming = false;
 		/* Synchronous suspend also asserts reset if standby failed. */
@@ -364,6 +366,13 @@ static int sc231ai_stream(struct v4l2_subdev *sd, int enable)
 	if (ret)
 		goto power_off;
 	sensor->streaming = true;
+	/* Verified readback of the mode's key registers (binning
+	 * 0x3215/0x3220 in the 540p table) - the bench evidence that
+	 * stream start applied them, without userspace poking. */
+	dev_info(sd->dev, "streaming %ux%u at %u fps: 0x0100=%02x 0x3215=%02x 0x3220=%02x\n",
+		 sensor->mode->width, sensor->mode->height, sensor->fps,
+		 sc231ai_read(sensor, 0x0100), sc231ai_read(sensor, 0x3215),
+		 sc231ai_read(sensor, 0x3220));
 	goto unlock;
 power_off:
 	sc231ai_write(sensor, 0x0100, 0);
@@ -673,8 +682,11 @@ static int sc231ai_probe(struct i2c_client *client)
 	pm_runtime_set_suspended(dev);
 	pm_runtime_enable(dev);
 	ret = v4l2_async_register_subdev_sensor(&sensor->sd);
-	if (!ret)
+	if (!ret) {
+		dev_info(dev, "probed: ID cb6a, mode %s (%ux%u at %u fps), async subdev registered\n",
+			 mode, sensor->mode->width, sensor->mode->height, sensor->fps);
 		return 0;
+	}
 	pm_runtime_disable(dev);
 	v4l2_subdev_cleanup(&sensor->sd);
 entity:

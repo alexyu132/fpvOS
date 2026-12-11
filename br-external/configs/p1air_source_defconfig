@@ -8,6 +8,15 @@ BR2_FPVOS_BOARD_P1_AIR=y
 BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
 BR2_TOOLCHAIN_BUILDROOT_MUSL=y
 BR2_STATIC_LIBS=y
+# Build speed (round8/build-speed-audit.md item 1+9): ccache and the
+# download cache live outside output/ and the repo tree, shared by both
+# P1 boards, so dirclean / VM replacement does not recompile the kernel
+# and GCC or re-fetch tarballs. Paths assume the ~/workspace layout;
+# BR2_CCACHE_DIR / BR2_DL_DIR in the environment override them.
+BR2_CCACHE=y
+BR2_CCACHE_DIR="$(HOME)/workspace/.buildroot-ccache"
+BR2_CCACHE_INITIAL_SETUP="--max-size=20G"
+BR2_DL_DIR="$(HOME)/workspace/.buildroot-dl"
 # Building as root where chown is not permitted (restricted VM/container):
 # tar must not try to restore the tarballs' recorded owners (some are
 # uid 501 from a Mac packager) or every extraction fails. Host-side only;

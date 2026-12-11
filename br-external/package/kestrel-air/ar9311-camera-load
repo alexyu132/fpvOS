@@ -17,9 +17,13 @@ set -eu
 : "${SENSOR_MODULE:?}" "${TUNING:?}"
 param=/sys/module/$SENSOR_MODULE/parameters/mode
 mode=${1:-$(cat "$param" 2>/dev/null || echo 1080p60)}
+stage() { echo "ar9311-camera-load: $* ($(date +%s.%N))" >&2; }
+stage "mode $mode (loaded: $(cat "$param" 2>/dev/null || echo none))"
 if [ -r "$param" ] && [ "$(cat "$param")" != "$mode" ]; then
     # Users first: the encoder's imported buffers go with ar-cvisp.
+    stage "unloading ar-cvisp ar-isp ar-vif ar-csi2 $SENSOR_MODULE"
     modprobe -r ar-cvisp ar-isp ar-vif ar-csi2 "$SENSOR_MODULE"
+    stage "unloaded"
 fi
 grep -q ' /sys/kernel/debug debugfs ' /proc/mounts || mount -t debugfs debugfs /sys/kernel/debug
 modprobe artosyn_gpio
@@ -53,17 +57,44 @@ else
 fi
 # The ISP and CVISP load the board's tuning name (device tree): this sensor's.
 ln -sfn "$(basename "$TUNING")" /lib/firmware/artosyn/p1-air-camera-tuning.bin
+stage "loading ar-csi2 ar-vif ar-isp"
 modprobe ar-csi2 $CSI_ARGS
 modprobe ar-vif
 modprobe ar-isp gates=1 seed=0
 # depth 2: each buffer reaches the encoder one frame (16.7 ms) sooner than at
 # the default 3. With an exposure toggled every 100 ms, 600 pictures at 2 and
 # at 3 came out whole, while at 1 half of them mixed two frames.
+stage "sensor loaded, bound=$(bound "$SENSOR_MODULE" && echo yes || echo NO); loading ar-csi2 ar-vif ar-isp ar-cvisp"
 modprobe ar-cvisp assert_clk=1 depth=2
 # kestrel-air reads a frame's rows as they land (KA_EARLY_ROW): depth 1 for its
 # streams, 5.5 ms sooner again (0008-depth-per-stream.patch; read at stream start).
 echo 1 > /sys/module/ar_cvisp/parameters/depth
+stage "loading wave5; waiting for sensor bound + nodes"
 modprobe wave5
+# The reload used to succeed on the mode parameter alone: the module
+# loads and the parameter reads back even when the sensor device
+# never binds (probe failure/deferral) or the async graph never
+# registers its subdev - then the encoder opens ar-cvisp, gets the
+# geometry, and waits forever for frames that cannot come (540p
+# bench: nodes present were only Wave5, kernel streamed only
+# 1920x1080). Wait for the bound sensor and both nodes, log each
+# stage, and fail the load so the caller falls back at once.
+nodes_ok() {
+    _s=; _c=
+    for _n in /sys/class/video4linux/*/name; do
+        _v=$(cat "$_n" 2>/dev/null || :)
+        case "$_v" in "$SENSOR_MODULE"*) _s=1;; ar-cvisp) _c=1;; esac
+    done
+    [ -n "$_s" ] && [ -n "$_c" ]
+}
+_i=0
+while [ $_i -lt 50 ]; do
+    if bound "$SENSOR_MODULE" && nodes_ok; then break; fi
+    _i=$((_i + 1)); sleep 0.1
+done
+stage "after ${_i}00ms: bound=$(bound "$SENSOR_MODULE" && echo yes || echo NO) nodes: $(for _n in /sys/class/video4linux/*/name; do echo "$(basename "$(dirname "$_n")")=$(cat "$_n" 2>/dev/null)"; done | tr '\n' ' ')"
+bound "$SENSOR_MODULE" || { echo "$SENSOR_MODULE did not bind in mode $mode" >&2; exit 1; }
+nodes_ok || { echo "camera nodes did not register in mode $mode" >&2; exit 1; }
 if [ -r "$param" ]; then
     [ "$(cat "$param")" = "$mode" ] || { echo "$SENSOR_MODULE is not in $mode" >&2; exit 1; }
 else

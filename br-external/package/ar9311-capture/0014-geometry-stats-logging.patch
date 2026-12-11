@@ -1,0 +1,101 @@
+From: fpvOS developers
+Subject: [PATCH] media: ar-isp, ar-cvisp: log programmed geometry and stats-event arrival
+
+540p bench counters: VIF interrupts climb, CVISP completions and
+drops stay 0. Completions and drops both advance only in the ISP
+statistics-event tick, so either the ISP never raises it at
+960x540 or pipeline start refused the geometry before that. Log
+the VIF format and every refusal at pipeline start, the programmed
+input_size/control readback, the first IRQ status words and a
+no-stats verdict at 120 events, and CVISP's in/out/channel/crop
+geometry readback at configure. Next bench names the stage.
+
+Upstream: not submitted
+
+--- a/overlay/drivers/media/artosyn/ar-isp-main.c
++++ b/overlay/drivers/media/artosyn/ar-isp-main.c
+@@ -507,6 +507,14 @@
+ 	isp->irq_events++;
+ 	isp->irq_seen0 |= s0;
+ 	isp->irq_seen1 |= s1;
++	/* 540p pinpoint: is the stats event (the CVISP tick) among the
++	 * interrupts, or do frames arrive without it? First events and
++	 * the no-stats verdict, once each. */
++	if (isp->irq_events <= 3 ||
++	    (isp->irq_events == 120 && !isp->irq_stats_events))
++		dev_info(isp->dev, "irq %u: status0 0x%08x status1 0x%08x stats %u frame %ux%u\n",
++			 isp->irq_events, s0, s1, isp->irq_stats_events,
++			 isp->frame_w, isp->frame_h);
+ 
+ 	if (s1 & AR_ISP_INTR_STATS_EVENT) {
+ 		isp->irq_stats_events++;
+@@ -805,9 +813,18 @@
+ 		return -ENODEV;
+ 
+ 	ret = ar_vif_get_input_format(&fmt);
+-	if (ret) return ret;
++	if (ret) {
++		dev_err(isp->dev, "pipeline start: no VIF input format (%d)\n", ret);
++		return ret;
++	}
++	dev_info(isp->dev, "pipeline start: VIF format %ux%u code 0x%04x\n",
++		 fmt.width, fmt.height, fmt.code);
+ 	if (fmt.code != MEDIA_BUS_FMT_SBGGR10_1X10 &&
+-	    fmt.code != MEDIA_BUS_FMT_SRGGB12_1X12) return -EINVAL;
++	    fmt.code != MEDIA_BUS_FMT_SRGGB12_1X12) {
++		dev_err(isp->dev, "pipeline start: mbus code 0x%04x not accepted\n",
++			fmt.code);
++		return -EINVAL;
++	}
+ 	if (!isp->tuning || !isp->gamma || !isp->drc || !isp->lsc ||
+ 	    !isp->tone || !isp->rro || !isp->rro_face || !isp->hist ||
+ 	    !isp->ltm_page || !isp->ltm_stats || !isp->de3d[0] ||
+@@ -817,8 +834,11 @@
+ 	 * line is the same length in cycles at half the pixels: the frames
+ 	 * ar_frame_geom_accepted() names, and no others.
+ 	 */
+-	if (!ar_frame_geom_accepted(fmt.width, fmt.height))
++	if (!ar_frame_geom_accepted(fmt.width, fmt.height)) {
++		dev_err(isp->dev, "pipeline start: geometry %ux%u not accepted\n",
++			fmt.width, fmt.height);
+ 		return -EINVAL;
++	}
+ 	isp->frame_w = fmt.width;
+ 	isp->frame_h = fmt.height;
+ 	if (fmt.width != AR_FRAME_REF_W || fmt.height != AR_FRAME_REF_H)
+@@ -857,6 +877,12 @@
+ 	 * Some cold starts retain the written value while frames continue.
+ 	 */
+ 	readl(isp->base + AR_ISP_TABLE_COMMIT);
++	dev_info(isp->dev,
++		 "pipeline started %ux%u: input_size 0x%08x control 0x%08x irq %u stats %u\n",
++		 isp->frame_w, isp->frame_h,
++		 readl(isp->base + AR_ISP_INPUT_SIZE),
++		 readl(isp->base + AR_ISP_CONTROL),
++		 isp->irq_events, isp->irq_stats_events);
+ 
+ 
+ 	return 0;
+--- a/overlay/drivers/media/artosyn/ar-cvisp.c
++++ b/overlay/drivers/media/artosyn/ar-cvisp.c
+@@ -672,6 +672,20 @@
+ 		 w, h, ARRAY_SIZE(ar_cvisp_setup), late ? ARRAY_SIZE(ar_cvisp_late) : 0,
+ 		 readl(cv->base + AR_CVISP_CONTROL),
+ 		 readl(cv->base + AR_CVISP_PLANE_Y));
++	/* 540p pinpoint: the programmed geometry read back, so a frame
++	 * the block accepted but never completes shows its in/out/
++	 * channel/crop words against the 1080p values. */
++	dev_info(cv->dev,
++		 "geometry readback: in 0x%08x out 0x%08x out2 0x%08x ch %ux%u crop %u,%u %ux%u\n",
++		 readl(cv->base + AR_CVISP_IN_SIZE),
++		 readl(cv->base + AR_CVISP_OUT_SIZE),
++		 readl(cv->base + AR_CVISP_OUT_SIZE2),
++		 readl(cv->base + AR_CVISP_CH_WIDTH),
++		 readl(cv->base + AR_CVISP_CH_HEIGHT),
++		 readl(cv->base + AR_CVISP_CROP_X),
++		 readl(cv->base + AR_CVISP_CROP_Y),
++		 readl(cv->base + AR_CVISP_CROP_W),
++		 readl(cv->base + AR_CVISP_CROP_H));
+ }
+ 
+ /*
