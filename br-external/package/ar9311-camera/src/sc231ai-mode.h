@@ -193,51 +193,13 @@ static const struct sc231ai_reg sc231ai_720p[] = {
 	{ 0x320b, 0xd0 },
 };
 
-/* 540 rows at 60 fps, native 1920 wide: the centre 540 rows of the
- * array, no binning - the 720p construction (fewer rows of the
- * 1920-wide line) taken to 540. The announced picture is 960x540:
- * the encoder centre-crops the columns (kestrel-air crop_x 480), so
- * the picture is the array's centre quarter - half the field of
- * view in both axes, aspect exact. Readout is 540 lines at the
- * stock 14.81 us line, 8.0 ms; frame length for 60 fps is the stock
- * 1125 lines, 585 of them blanking.
- *
- * This replaces the 2x2-binned candidates, both dead on device:
- * the bare binned 960x540 delivered sensor/VIF frames at 60/s with
- * ISP irq and CVISP completions at 0 (the ISP never starts on a
- * 960-pixel active line), and the pad candidate (binning on,
- * output width written 1920) still did not work flown/bench
- * 2026-12-11. 1920 is the ISP's only proven input width (1080p,
- * and 720p as native 1920x720), so this mode keeps it and crops
- * rows only, exactly as 720p does. There is no CVISP scale-down
- * to 960x540 to use instead: ar-cvisp has one output plane triplet
- * at the frame size, and out_size2 (0x8010) is the half-size
- * spelling of the frame geometry (960x540 at 1080p, 960x360 at
- * 720p, 960x270 here) among the remapped frame registers, not a
- * second scaled output - no second plane bases exist in the
- * driver. A scaled full-FOV 960x540 would need the separate DTS
- * scaler block or a Wave5 encode-side scale, neither established.
- *
- * Register delta, as 720p's: row window 270-817 (0x3202/0x3203,
- * 0x3206/0x3207 - 548 rows, the output plus the same 8-row margin
- * 1080p and 720p keep, centred in the 1088-row window; even start,
- * so Bayer phase matches 720p's 180), output height 540
- * (0x320a/0x320b). Output width 1920 and both offsets stay the
- * 1080p table's 4. No binning registers (0x3215/0x3220 untouched,
- * as in 1080p/720p). Exposure/gain untouched; AE/AWB statistics
- * describe the full 1920x540 frame, wider than the coded centre -
- * check exposure behaviour on the bench. Whether the ISP starts
- * and completes at 1920x540 (height not a multiple of 8; the
- * capture gate admits it exactly, patch 0015/0016) is the bench
- * question; kestrel-air fails fast to 1080p60 if no picture comes.
+/* No 540-row mode. The centre-rows 1920x540 (encoder centre-crop to
+ * 960x540, centre-quarter field of view) was rejected 2026-12-11, as
+ * the binned and padded candidates were before it (the ISP never
+ * starts on a 960-wide active line). The 960x540 picture now comes
+ * from the CVISP dvp_scaler's 2:1 template output on this sensor's
+ * full 1920x1080 readout (ar-cvisp scaler540, capture patch 0017):
+ * readout stays 16.0 ms, the field of view is the whole array.
  */
-static const struct sc231ai_reg sc231ai_540p[] = {
-	{ 0x3202, 0x01 },
-	{ 0x3203, 0x0e },
-	{ 0x3206, 0x03 },
-	{ 0x3207, 0x31 },
-	{ 0x320a, 0x02 },
-	{ 0x320b, 0x1c },
-};
 
 #endif

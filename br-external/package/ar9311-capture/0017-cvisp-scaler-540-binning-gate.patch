@@ -1,0 +1,365 @@
+From: fpvOS developers
+Subject: [PATCH] media: ar-cvisp, ar-isp: CVISP scaler 2:1 960x540 output, binning_filter gate
+
+Centre-crop 540 rejected (centre-quarter field of view). Stock
+BetaFPV air image disassembly (libmpp_service
+dvp_scaler_outlib_output_config) shows the CVISP page 0x8000 is
+the dvp_scaler and its vendor template is already 2:1: ratio
+regs 0x8038/0x8060/0x8088/0x80b0 = 0x08000800, phase 0x803c =
+0x3ffffc00, port out 0x8044 = 0x021c03c0 (960x540), in 0x8028 =
+0x04380780 (1920x1080). What makes the stock output 1080p is the
+geometry restage (0x8008 -> 1920x1080) plus plane descriptors;
+the driver frame-reg remap list does not include ratio/phase, so
+they sat at the 2:1 template in every mode shipped so far. No
+one had run the discriminator: sensor/ISP at the proven
+1920x1080, output geometry 960x540, ratio at template.
+
+ar-cvisp scaler540 (module parameter, read at configure,
+ar9311-camera-load sets it for the 540p60 pipeline mode; the
+sensor stays in its proven 1080p60 mode): the replay runs
+unremapped at the 1920x1080 input, then the output geometry is
+written back to the template halves (0x8008/0x8010 =
+0x021c03c0, port out 0x8044/0x8094/0x80bc = 0x021c03c0,
+0x806c = 0x010e01e0 chroma), ratio 0x08000800 and phase
+0x3ffffc00 are written explicitly on ports 0-3 (stride 0x28
+from 0x802c), and the vendor scaler branch's enable bits
+(port, port+8, port+16) are ORed into 0x8024. Readbacks log at
+configure; scaler regs join the debugfs dump. The capture node
+reports 960x540 at the same 2048/1024 strides, so the encoder
+codes the full width, crop_x 0. Input geometry, the 0x4000
+channel/crop page and the descriptor second geometry words stay
+at 1920x1080: if the scaler ports feed only a preview/stats
+path, the consumer's marked-buffer extent check shows the main
+plane still writing 1920 wide - that is the bench discriminator,
+with the picture's field of view (edges visible = full FOV).
+
+ar-isp binning_filter (module parameter, default off, writable
+live): the vendor stage's gate bit, ISP 0x3c40 bit 0. Its
+template entry 71 is {src 0, len 0} - no register image exists,
+the bit is the whole experiment. Re-applied at pipeline start
+after the replay. Driven by the ground's Binning Filter toggle
+(KA_CMD_BINNING_FILTER); a separate A/B from scaler540, never a
+default. The 1920x540/960x540 input gate entries stay admitted
+exactly as before; no sensor mode emits them now.
+
+Upstream: not submitted
+
+diff -ruN a/overlay/drivers/media/artosyn/ar-cvisp.c b/overlay/drivers/media/artosyn/ar-cvisp.c
+--- a/overlay/drivers/media/artosyn/ar-cvisp.c
++++ b/overlay/drivers/media/artosyn/ar-cvisp.c
+@@ -80,8 +80,13 @@
+ /*
+  * Output geometry. Both are written during setup with 0x021c03c0 (540 x 960)
+  * and 0x8008 ends at 0x04380780 (1080 x 1920), while the page 0x4000 registers
+- * below carry 1920 x 1080 throughout. Which stage is scaled is not established,
+- * so these are dumped rather than interpreted.
++ * below carry 1920 x 1080 throughout. Stock disassembly (2026-12-11,
++ * libmpp_service dvp_scaler_outlib_output_config) names the block: this page
++ * is the dvp_scaler, its template already 2:1 (ratio 0x08000800, phase
++ * 0x3ffffc00, port out 960x540, in 1920x1080), and what makes the stock
++ * output 1080p is the geometry restage of 0x8008 to 1920x1080. The
++ * scaler540 parameter below is the discriminator: input stays the proven
++ * 1920x1080, output geometry is left at the template's 960x540.
+  */
+ #define AR_CVISP_OUT_SIZE		0x8008
+ #define AR_CVISP_OUT_SIZE2		0x8010
+@@ -259,6 +264,23 @@
+ MODULE_PARM_DESC(assert_clk,
+ 		 "take ownership of cgu_rsz_clk instead of inheriting boot state (default off)");
+ 
++/*
++ * 960x540 out of the 1920x1080 input through the dvp_scaler, whose vendor
++ * template is already 2:1 (see AR_CVISP_OUT_SIZE). The sensor and ISP stay
++ * at the proven 1920x1080; configure leaves the output geometry at
++ * 960x540, writes the ratio/phase template explicitly and sets the vendor
++ * scaler branch's enable bits, and the capture node reports 960x540.
++ * Read at configure, so it is a load-time choice (ar9311-camera-load sets
++ * it for the 540p60 pipeline mode). Off is today's behaviour exactly.
++ * Whether the scaler ports feed the main planes or only a preview/stats
++ * path is the bench question: the consumer's marked-buffer extent check
++ * and the picture's field of view answer it.
++ */
++static bool scaler540;
++module_param(scaler540, bool, 0644);
++MODULE_PARM_DESC(scaler540,
++		 "960x540 output from 1920x1080 input via the dvp_scaler 2:1 template (default off); read at configure");
++
+ struct ar_cvisp_buffer {
+ 	struct vb2_v4l2_buffer vb;
+ 	struct list_head list;
+@@ -299,7 +321,10 @@
+ 	u32 drops;		/* ticks with nothing queued to arm */
+ 	void *scratch[AR_CVISP_PLANES];
+ 	dma_addr_t scratch_dma[AR_CVISP_PLANES];
+-	u32 frame_w, frame_h;	/* the frame the block was configured for */
++	u32 frame_w, frame_h;	/* the output frame the block was configured for */
++	u32 in_w, in_h;		/* the input frame (the sensor's); differs only
++				 * under scaler540: 1920x1080 in, 960x540 out */
++	bool scaler;		/* configured with scaler540 in effect */
+ };
+ 
+ /*
+@@ -317,9 +342,11 @@
+ };
+ 
+ /*
+- * The frame: as configured once the block is, before that the sensor's
+- * current format (its module parameter or V4L2 format picks the mode), which
+- * is what the chain will be brought up with. 1080p if neither is known.
++ * The output frame: as configured once the block is, before that the
++ * sensor's current format (its module parameter or V4L2 format picks the
++ * mode), which is what the chain will be brought up with - halved under
++ * scaler540, whose input must be the full 1920x1080. 1080p if neither is
++ * known.
+  */
+ static void ar_cvisp_frame(struct ar_cvisp *cv, u32 *w, u32 *h)
+ {
+@@ -334,6 +361,11 @@
+ 		   ar_frame_geom_accepted(fmt.width, fmt.height)) {
+ 		*w = fmt.width;
+ 		*h = fmt.height;
++		if (scaler540 && fmt.width == AR_FRAME_REF_W &&
++		    fmt.height == AR_FRAME_REF_H) {
++			*w = AR_FRAME_BIN_W;
++			*h = AR_FRAME_BIN_H;
++		}
+ 	}
+ }
+ 
+@@ -359,6 +391,16 @@
+ 	{ AR_CVISP_CROP_W,	"crop_w" },
+ 	{ AR_CVISP_CROP_Y,	"crop_y" },
+ 	{ AR_CVISP_CROP_H,	"crop_h" },
++	{ 0x8024,		"scaler_en" },
++	{ 0x8038,		"ratio0" },
++	{ 0x803c,		"phase0" },
++	{ 0x8044,		"out0" },
++	{ 0x8060,		"ratio1" },
++	{ 0x806c,		"out1" },
++	{ 0x8088,		"ratio2" },
++	{ 0x8094,		"out2" },
++	{ 0x80b0,		"ratio3" },
++	{ 0x80bc,		"out3" },
+ };
+ 
+ static void ar_cvisp_apply(struct ar_cvisp *cv, const struct ar_cvisp_reg *tbl,
+@@ -374,12 +416,12 @@
+ 			val = lower_32_bits(cv->scratch_dma[1]);
+ 		else if (tbl[i].off == AR_CVISP_PLANE_V)
+ 			val = lower_32_bits(cv->scratch_dma[2]);
+-		else if (cv->frame_w && (cv->frame_w != AR_FRAME_REF_W ||
+-					 cv->frame_h != AR_FRAME_REF_H))
++		else if (cv->in_w && (cv->in_w != AR_FRAME_REF_W ||
++				      cv->in_h != AR_FRAME_REF_H))
+ 			for (size_t j = 0; j < ARRAY_SIZE(ar_cvisp_frame_regs); j++)
+ 				if (ar_cvisp_frame_regs[j] == tbl[i].off)
+-					val = ar_frame_geom_remap(val, cv->frame_w,
+-								  cv->frame_h);
++					val = ar_frame_geom_remap(val, cv->in_w,
++								  cv->in_h);
+ 		writel(val, cv->base + tbl[i].off);
+ 	}
+ }
+@@ -638,6 +680,62 @@
+ }
+ 
+ /*
++ * The dvp_scaler at 2:1: 960x540 out of the 1920x1080 input, full field of
++ * view. Stock disassembly (libmpp_service dvp_scaler_outlib_output_config,
++ * scaler branch): per port (stride 0x28 from 0x802c) in geometry at
++ * +0x04/+0x08, ratio at +0x0c as (in << 10) / out packed low/high, phase
++ * at +0x10/+0x14, out geometry at +0x18 as h << 16 | w, enable bits
++ * port, port+8 and port+16 in 0x8024. The template the setup table
++ * replays already holds the 2:1 values (ratio 0x08000800, phase
++ * 0x3ffffc00, port 0 out 960x540, in 1920x1080 at 0x8028); what makes
++ * the stock output 1080p is the setup table's restage of 0x8008 to
++ * 0x04380780 and port 2's out word. So this writes the output geometry
++ * back to the template's halves and the ratio/phase explicitly - the
++ * frame-register remap list does not include ratio/phase, and a
++ * discriminator that relies on template residue proves nothing - and
++ * sets the scaler branch's enable bits (OR, as the vendor sets them;
++ * the setup table leaves 0x8024 at 0x00ffffff, so no bit is cleared
++ * that another port may need). Input geometry (0x8028, port in words,
++ * the 0x4000 channel/crop page) stays at the proven 1920x1080.
++ */
++static void ar_cvisp_scaler540_apply(struct ar_cvisp *cv)
++{
++	/* Port out geometries: luma 960x540, chroma 480x270, then the
++	 * plane ports at the luma half. Port 3's is its template value. */
++	static const u32 out[4] = {
++		0x021c03c0, 0x010e01e0, 0x021c03c0, 0x021c03c0,
++	};
++	u32 en;
++
++	writel(0x021c03c0, cv->base + AR_CVISP_OUT_SIZE);
++	writel(0x021c03c0, cv->base + AR_CVISP_OUT_SIZE2);
++	for (unsigned int port = 0; port < 4; port++) {
++		u32 base = 0x802c + port * 0x28;
++
++		writel(0x08000800, cv->base + base + 0x0c);	/* ratio 2:1 */
++		writel(0x3ffffc00, cv->base + base + 0x10);	/* phase */
++		writel(0x3ffffc00, cv->base + base + 0x14);
++		writel(out[port], cv->base + base + 0x18);	/* out h|w */
++	}
++	en = readl(cv->base + 0x8024) | 0x0f0f0f;
++	writel(en, cv->base + 0x8024);
++
++	dev_info(cv->dev,
++		 "scaler540: in 0x%08x out 0x%08x out2 0x%08x en 0x%08x "
++		 "ratio %08x/%08x/%08x/%08x phase0 0x%08x "
++		 "portout %08x/%08x/%08x/%08x\n",
++		 readl(cv->base + AR_CVISP_IN_SIZE),
++		 readl(cv->base + AR_CVISP_OUT_SIZE),
++		 readl(cv->base + AR_CVISP_OUT_SIZE2),
++		 readl(cv->base + 0x8024),
++		 readl(cv->base + 0x8038), readl(cv->base + 0x8060),
++		 readl(cv->base + 0x8088), readl(cv->base + 0x80b0),
++		 readl(cv->base + 0x803c),
++		 readl(cv->base + 0x8044), readl(cv->base + 0x806c),
++		 readl(cv->base + 0x8094), readl(cv->base + 0x80bc));
++}
++
++/*
+  * Apply the whole recovered configuration. The setup table ends with the staged
+  * enable, so the block is live once it returns, with ring set 0 armed. The late
+  * table follows with frames already in flight; whether that ordering is
+@@ -645,11 +743,29 @@
+  */
+ static void ar_cvisp_configure(struct ar_cvisp *cv, bool late)
+ {
++	struct v4l2_mbus_framefmt fmt;
+ 	u32 w, h;
+ 
+-	ar_cvisp_frame(cv, &w, &h);
+-	cv->frame_w = w;
+-	cv->frame_h = h;
++	/* The input frame drives the replay remap; the output frame is
++	 * what the capture node reports. They differ only under
++	 * scaler540, and only from the full 1920x1080 input. */
++	cv->in_w = AR_CVISP_WIDTH;
++	cv->in_h = AR_CVISP_HEIGHT;
++	if (!ar_vif_get_input_format(&fmt) && fmt.width && fmt.height &&
++	    ar_frame_geom_accepted(fmt.width, fmt.height)) {
++		cv->in_w = fmt.width;
++		cv->in_h = fmt.height;
++	}
++	cv->scaler = scaler540 && cv->in_w == AR_FRAME_REF_W &&
++		     cv->in_h == AR_FRAME_REF_H;
++	if (scaler540 && !cv->scaler)
++		dev_warn(cv->dev,
++			 "scaler540 set but input is %ux%u, not 1920x1080: scaler off\n",
++			 cv->in_w, cv->in_h);
++	cv->frame_w = cv->scaler ? AR_FRAME_BIN_W : cv->in_w;
++	cv->frame_h = cv->scaler ? AR_FRAME_BIN_H : cv->in_h;
++	w = cv->frame_w;
++	h = cv->frame_h;
+ 	ar_cvisp_apply(cv, ar_cvisp_setup, ARRAY_SIZE(ar_cvisp_setup));
+ 
+ 	if (late)
+@@ -662,6 +778,9 @@
+ 		writel(readl(cv->base + AR_CVISP_FPN_CTRL) & ~AR_CVISP_FPN_ENABLE,
+ 		       cv->base + AR_CVISP_FPN_CTRL);
+ 
++	if (cv->scaler)
++		ar_cvisp_scaler540_apply(cv);
++
+ 	/* Setup leaves ring set 0 armed, so the next rotation starts at 1. */
+ 	cv->next = 1 % ARRAY_SIZE(ar_cvisp_ring);
+ 	cv->frames = 1;
+diff -ruN a/overlay/drivers/media/artosyn/ar-frame-geom.h b/overlay/drivers/media/artosyn/ar-frame-geom.h
+--- a/overlay/drivers/media/artosyn/ar-frame-geom.h
++++ b/overlay/drivers/media/artosyn/ar-frame-geom.h
+@@ -40,11 +40,15 @@
+ #define AR_FRAME_BIN_W		960
+ #define AR_FRAME_BIN_H		540
+ 
+-/* The native 540-row frame at the reference width: the sensor reads
+- * its centre 540 rows at 1920 wide, no binning (the binned and
+- * padded candidates are dead on device; the ISP never starts on
+- * the bare 960-wide line). The announced picture is the centre
+- * 960 columns; the consumer crops to it. Its height is not a
++/* The native 540-row frame at the reference width: the sensor read
++ * its centre 540 rows at 1920 wide, no binning, and the consumer
++ * centre-cropped the announced 960x540. Rejected (centre-quarter
++ * field of view): no sensor mode emits this frame any more. The
++ * 540p picture is now the CVISP dvp_scaler's 2:1 output from the
++ * full 1920x1080 input (ar-cvisp scaler540), which is an output
++ * geometry, not an input frame, so it needs no gate entry. This
++ * size stays admitted exactly as before - removing it from the
++ * gate is a separate, unmeasured change. Its height is not a
+  * multiple of 8, so it is admitted by exact size.
+  */
+ #define AR_FRAME_PAD_W		1920
+diff -ruN a/overlay/drivers/media/artosyn/ar-isp-main.c b/overlay/drivers/media/artosyn/ar-isp-main.c
+--- a/overlay/drivers/media/artosyn/ar-isp-main.c
++++ b/overlay/drivers/media/artosyn/ar-isp-main.c
+@@ -793,6 +793,59 @@
+ static struct ar_isp *ar_isp_instance;
+ 
+ /*
++ * The vendor's binning_filter stage gate: ISP 0x3c40 bit 0 (bank base
++ * ISP+0x3c30). Stock disassembly (libmpp_service isp_sub_binning): the
++ * stage's template entry 71 is {src 0, len 0} - there is no register
++ * image to recover, the bank holds hardware reset values and the gate
++ * bit is the whole experiment. Default off is today's behaviour; the
++ * ground's Binning Filter toggle (KA_CMD_BINNING_FILTER) writes this
++ * parameter live, and pipeline start re-applies it after the replay so
++ * a driver reload does not silently drop a setting the ground holds.
++ * Whether the stage downscales, and what downstream geometry it then
++ * expects, is unmeasured - it is a separate A/B from the CVISP
++ * scaler540 output, never a default.
++ */
++#define AR_ISP_BINNING_CTRL	0x3c40
++#define AR_ISP_BINNING_ENABLE	BIT(0)
++
++static bool binning_filter;
++
++static void ar_isp_binning_apply(struct ar_isp *isp)
++{
++	u32 val = readl(isp->base + AR_ISP_BINNING_CTRL);
++
++	if (binning_filter)
++		val |= AR_ISP_BINNING_ENABLE;
++	else
++		val &= ~AR_ISP_BINNING_ENABLE;
++	writel(val, isp->base + AR_ISP_BINNING_CTRL);
++	dev_info(isp->dev, "binning_filter %s: 0x3c40 readback 0x%08x\n",
++		 binning_filter ? "on" : "off",
++		 readl(isp->base + AR_ISP_BINNING_CTRL));
++}
++
++static int ar_isp_binning_set(const char *val, const struct kernel_param *kp)
++{
++	struct ar_isp *isp;
++	int ret = param_set_bool(val, kp);
++
++	if (ret)
++		return ret;
++	isp = READ_ONCE(ar_isp_instance);
++	if (isp)
++		ar_isp_binning_apply(isp);
++	return 0;
++}
++
++static const struct kernel_param_ops ar_isp_binning_ops = {
++	.set = ar_isp_binning_set,
++	.get = param_get_bool,
++};
++module_param_cb(binning_filter, &ar_isp_binning_ops, &binning_filter, 0644);
++MODULE_PARM_DESC(binning_filter,
++		 "vendor binning_filter gate, ISP 0x3c40 bit 0 (default off); writable live");
++
++/*
+  * Configure the block and arm its output, as one call for a driver that is
+  * bringing the whole chain up.
+  *
+@@ -846,6 +899,9 @@
+ 			 fmt.width, fmt.height);
+ 	ar_isp_configure_prefix(isp, setup_entries);
+ 	ar_isp_arm_output(isp);
++	/* After the replay, which may carry the gate's reset value. */
++	if (binning_filter)
++		ar_isp_binning_apply(isp);
+ 	if (fmt.code == MEDIA_BUS_FMT_SBGGR10_1X10) {
+ 		u32 val = readl(isp->base + AR_ISP_INPUT_SIZE);
+ 		/* P1 RAW10 mode: 2 in bits 27:26, with no padded border. */

@@ -1,8 +1,11 @@
 #!/bin/sh
 # Load the source-camera drivers with the sensor in MODE (<height>p<fps>, the
-# sc231ai mode parameter: 1080p60, 720p90, 720p60, ...), or reload them when
+# sc231ai mode parameter: 1080p60, 720p90, 720p60), or reload them when
 # they are loaded in another mode. The capture chain is brought up once per
 # load and never torn down (ar-cvisp), so another mode is another load.
+# 540p60 is a pipeline mode, not a sensor mode: the sensor stays in its
+# proven 1080p60 full readout and ar-cvisp's dvp_scaler outputs 960x540
+# (scaler540=1, capture patch 0017).
 # Without MODE: the mode loaded now, else 1080p60.
 # Nothing may hold the camera nodes open: stop the encoder and the AE/AWB
 # services first. kestrel-air does, through its camera pipeline.
@@ -17,9 +20,19 @@ set -eu
 : "${SENSOR_MODULE:?}" "${TUNING:?}"
 param=/sys/module/$SENSOR_MODULE/parameters/mode
 mode=${1:-$(cat "$param" 2>/dev/null || echo 1080p60)}
+sensor_mode=$mode
+scaler=0
+if [ "$mode" = 540p60 ]; then sensor_mode=1080p60; scaler=1; fi
+scaler_param=/sys/module/ar_cvisp/parameters/scaler540
+loaded_scaler=none
+case "$(cat "$scaler_param" 2>/dev/null)" in
+    Y|y|1) loaded_scaler=1 ;;
+    N|n|0) loaded_scaler=0 ;;
+esac
 stage() { echo "ar9311-camera-load: $* ($(date +%s.%N))" >&2; }
-stage "mode $mode (loaded: $(cat "$param" 2>/dev/null || echo none))"
-if [ -r "$param" ] && [ "$(cat "$param")" != "$mode" ]; then
+stage "mode $mode (sensor $sensor_mode scaler540=$scaler; loaded: $(cat "$param" 2>/dev/null || echo none) scaler540=$loaded_scaler)"
+if { [ -r "$param" ] && [ "$(cat "$param")" != "$sensor_mode" ]; } ||
+   { [ "$loaded_scaler" != none ] && [ "$loaded_scaler" != "$scaler" ]; }; then
     # Users first: the encoder's imported buffers go with ar-cvisp.
     stage "unloading ar-cvisp ar-isp ar-vif ar-csi2 $SENSOR_MODULE"
     modprobe -r ar-cvisp ar-isp ar-vif ar-csi2 "$SENSOR_MODULE"
@@ -33,7 +46,7 @@ bound() { ls "/sys/bus/i2c/drivers/$1" 2>/dev/null | grep -q '^[0-9]*-[0-9a-f]*$
 # A module without a mode parameter has one mode, 1080p60.
 load_sensor() {
     if modinfo -F parm "$1" 2>/dev/null | grep -q '^mode:'; then
-        modprobe "$1" mode="$mode" $2
+        modprobe "$1" mode="$sensor_mode" $2
     else
         modprobe "$1" $2
     fi
@@ -65,7 +78,7 @@ modprobe ar-isp gates=1 seed=0
 # the default 3. With an exposure toggled every 100 ms, 600 pictures at 2 and
 # at 3 came out whole, while at 1 half of them mixed two frames.
 stage "sensor loaded, bound=$(bound "$SENSOR_MODULE" && echo yes || echo NO); loading ar-csi2 ar-vif ar-isp ar-cvisp"
-modprobe ar-cvisp assert_clk=1 depth=2
+modprobe ar-cvisp assert_clk=1 depth=2 scaler540=$scaler
 # kestrel-air reads a frame's rows as they land (KA_EARLY_ROW): depth 1 for its
 # streams, 5.5 ms sooner again (0008-depth-per-stream.patch; read at stream start).
 echo 1 > /sys/module/ar_cvisp/parameters/depth
@@ -96,7 +109,14 @@ stage "after ${_i}00ms: bound=$(bound "$SENSOR_MODULE" && echo yes || echo NO) n
 bound "$SENSOR_MODULE" || { echo "$SENSOR_MODULE did not bind in mode $mode" >&2; exit 1; }
 nodes_ok || { echo "camera nodes did not register in mode $mode" >&2; exit 1; }
 if [ -r "$param" ]; then
-    [ "$(cat "$param")" = "$mode" ] || { echo "$SENSOR_MODULE is not in $mode" >&2; exit 1; }
+    [ "$(cat "$param")" = "$sensor_mode" ] || { echo "$SENSOR_MODULE is not in $sensor_mode (mode $mode)" >&2; exit 1; }
 else
     [ "$mode" = 1080p60 ] || { echo "$SENSOR_MODULE has only 1080p60" >&2; exit 1; }
 fi
+case "$(cat "$scaler_param" 2>/dev/null)" in
+    Y|y|1) now_scaler=1 ;;
+    N|n|0) now_scaler=0 ;;
+    *) now_scaler=none ;;
+esac
+[ "$now_scaler" = "$scaler" ] || { echo "ar-cvisp scaler540 is $now_scaler, wanted $scaler (mode $mode)" >&2; exit 1; }
+stage "mode $mode ready: sensor $sensor_mode scaler540=$now_scaler"
