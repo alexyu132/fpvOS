@@ -219,6 +219,26 @@ static const struct sc231ai_reg sc231ai_720p[] = {
  * 544 rows. Line length untouched (2240 cycles, 14.81 us), so 544
  * lines read out in 8.1 ms and 60 fps is the stock 1125-line frame.
  */
+/* ROW-BIN bench variant (run 27, ground VIDEO > 540 Debug > ROW-BIN,
+ * default off): 0x3215=0x31 ALONE, no 0x3220 write. SmartSens kin
+ * bench evidence says that register alone bins rows over the whole
+ * height with correct colours; if it holds on this die the sensor
+ * outputs 1920x540, full field of view at the ISP's proven width,
+ * ~8 ms readout, and the CVISP scaler halves width only to the
+ * announced 960x540 (capture patch 0020). Output height 540, y
+ * offset 2 (centred in the 544 binned rows), x geometry and offset
+ * stay the 1080p table's. Stream-start readback logs 0x3215/0x3220,
+ * so the bench proves 0x31 and whatever 0x3220 reset to. Unproven
+ * on this die: colours, FOV and ISP start are the discriminator.
+ */
+static const struct sc231ai_reg sc231ai_540p_rowbin[] = {
+	{ 0x320a, 0x02 },
+	{ 0x320b, 0x1c },
+	{ 0x3212, 0x00 },
+	{ 0x3213, 0x02 },
+	{ 0x3215, 0x31 },
+};
+
 static const struct sc231ai_reg sc231ai_544p_bin[] = {
 	{ 0x3208, 0x03 },
 	{ 0x3209, 0xc0 },

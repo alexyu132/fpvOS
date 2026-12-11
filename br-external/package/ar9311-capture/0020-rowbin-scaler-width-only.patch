@@ -1,0 +1,65 @@
+From: fpvOS developers
+Subject: [PATCH] media: ar-cvisp: ROW-BIN scaler width-only 1920x540 to 960x540
+
+Run 27 bench variant (ground VIDEO > 540 Debug > ROW-BIN, default
+off): sensor 0x3215=0x31 alone bins rows only, output 1920x540
+full field of view at the ISP proven width. scaler540 now also
+accepts that input and, at ratio preset 0, writes ratio
+0x04000800 (x 2:1 low half, y 1:1 high half, vendor packing)
+so the dvp_scaler halves width only to the announced 960x540.
+Output geometry, phase template, enable bits and readback logging
+are the scaler540 path unchanged; extent sentinels in the
+consumer check confinement to 960x540. 1920x1080 scaler input is
+word-for-word as before. Fail-fast to 1080p on stall is the
+consumer, unchanged. Ratio packing order is from the vendor
+formula disassembly and is bench-unproven on this input.
+
+Upstream: not submitted
+
+diff -ruN a/overlay/drivers/media/artosyn/ar-cvisp.c b/overlay/drivers/media/artosyn/ar-cvisp.c
+--- a/overlay/drivers/media/artosyn/ar-cvisp.c	2026-12-11 20:14:04.226807444 +0000
++++ b/overlay/drivers/media/artosyn/ar-cvisp.c	2026-12-11 20:14:04.264083938 +0000
+@@ -396,7 +396,8 @@
+ 		    fmt.height == AR_FRAME_BIN544_H)
+ 			*w = AR_FRAME_REF_W;	/* TEMPORARY debug540 */
+ 		if (scaler540 && fmt.width == AR_FRAME_REF_W &&
+-		    fmt.height == AR_FRAME_REF_H) {
++		    (fmt.height == AR_FRAME_REF_H ||
++		     fmt.height == AR_FRAME_PAD_H)) {
+ 			*w = AR_FRAME_BIN_W;
+ 			*h = AR_FRAME_BIN_H;
+ 		}
+@@ -744,7 +745,14 @@
+ 		{ 0x04380780, 0x021c03c0, 0x04380780, 0x04380780 },
+ 		{ 0x022003c0, 0x011001e0, 0x022003c0, 0x022003c0 },
+ 	};
+-	const u32 ratio = ratio_preset[scaler_ratio & 3];
++	/* ROW-BIN (run 27): input already 1920x540 (sensor rows
++	 * binned only), so preset 0 halves width only: ratio_x
++	 * 2:1 in the low half, ratio_y 1:1 in the high half
++	 * (vendor packing, libmpp_service formula). Other presets
++	 * stay raw pokes. Phase stays template. */
++	const u32 ratio = !(scaler_ratio & 3) &&
++			  cv->in_h == AR_FRAME_PAD_H ?
++			  0x04000800 : ratio_preset[scaler_ratio & 3];
+ 	const u32 *out = out_preset[scaler_outgeom % 3];
+ 	u32 en;
+ 
+@@ -815,10 +823,15 @@
+ 		}
+ 	}
+ 	cv->scaler = scaler540 && cv->in_w == AR_FRAME_REF_W &&
+-		     cv->in_h == AR_FRAME_REF_H;
++		     (cv->in_h == AR_FRAME_REF_H ||
++		      cv->in_h == AR_FRAME_PAD_H);
+ 	if (scaler540 && !cv->scaler)
+ 		dev_warn(cv->dev,
+-			 "scaler540 set but input is %ux%u, not 1920x1080: scaler off\n",
++			 "scaler540 set but input is %ux%u, not 1920x1080/540: scaler off\n",
++			 cv->in_w, cv->in_h);
++	if (cv->scaler && cv->in_h == AR_FRAME_PAD_H)
++		dev_info(cv->dev,
++			 "rowbin540: input %ux%u, scaler halves width only to 960x540\n",
+ 			 cv->in_w, cv->in_h);
+ 	cv->frame_w = cv->scaler ? AR_FRAME_BIN_W : cv->in_w;
+ 	cv->frame_h = cv->scaler ? AR_FRAME_BIN_H : cv->in_h;

@@ -5,7 +5,9 @@
 # load and never torn down (ar-cvisp), so another mode is another load.
 # 540p60 is a pipeline mode, not a sensor mode: the sensor stays in its
 # proven 1080p60 full readout and ar-cvisp's dvp_scaler outputs 960x540
-# (scaler540=1, capture patch 0017). 544p60 is the bench binned variant
+# (scaler540=1, capture patch 0017). rowbin540p60 is the bench ROW-BIN
+# variant: sensor 540p60 (1920x540, rows binned only) with scaler540=1
+# halving width only (capture patch 0020). 544p60 is the bench binned variant
 # (sensor binned 960x544, scaler off, capture patch 0018): it passes
 # through as a sensor mode of the same name.
 # Without MODE: the mode loaded now, else 1080p60.
@@ -25,6 +27,7 @@ mode=${1:-$(cat "$param" 2>/dev/null || echo 1080p60)}
 sensor_mode=$mode
 scaler=0
 if [ "$mode" = 540p60 ]; then sensor_mode=1080p60; scaler=1; fi
+if [ "$mode" = rowbin540p60 ]; then sensor_mode=540p60; scaler=1; fi
 scaler_param=/sys/module/ar_cvisp/parameters/scaler540
 loaded_scaler=none
 case "$(cat "$scaler_param" 2>/dev/null)" in

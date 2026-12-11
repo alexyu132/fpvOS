@@ -36,7 +36,7 @@
 static const s64 sc231ai_link_frequencies[] = { 378000000 };
 
 /* The mode the sensor starts in, for a pipeline that sets no format:
- * 1080p60, 1080p50, 1080p30, 720p90, 720p60 or 544p60 (bench binned).
+ * 1080p60, 1080p50, 1080p30, 720p90, 720p60 or 544p60 (bench binned) or 540p60 (bench ROW-BIN).
  */
 static char *mode = "1080p60";
 module_param(mode, charp, 0444);
@@ -56,6 +56,8 @@ static const struct sc231ai_mode sc231ai_modes[] = {
 	 * discriminator (sc231ai-mode.h). HBLANK reads 2240 - 960 = 1280.
 	 */
 	{ 960, 544, sc231ai_544p_bin, ARRAY_SIZE(sc231ai_544p_bin), { 60 } },
+	/* Bench only, default off: ROW-BIN 1920x540 (sc231ai-mode.h). */
+	{ 1920, 540, sc231ai_540p_rowbin, ARRAY_SIZE(sc231ai_540p_rowbin), { 60 } },
 };
 
 /* The mode for a requested size: nearest, but a mode whose height is
@@ -367,8 +369,9 @@ static int sc231ai_stream(struct v4l2_subdev *sd, int enable)
 		goto power_off;
 	sensor->streaming = true;
 	/* Verified readback of the binning registers 0x3215/0x3220:
-	 * only the bench 544p60 bins, so these read their 1080p values
-	 * in every other mode and 0x31/0x01 there - the bench evidence
+	 * only the bench 544p60/ROW-BIN bin, so these read their 1080p
+	 * values in every other mode, 0x31/0x01 at 544p60 and 0x31 with
+	 * 0x3220 untouched at ROW-BIN - the bench evidence
 	 * stream start applied the table as written. */
 	dev_info(sd->dev, "streaming %ux%u at %u fps: 0x0100=%02x 0x3215=%02x 0x3220=%02x\n",
 		 sensor->mode->width, sensor->mode->height, sensor->fps,
