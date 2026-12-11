@@ -179,11 +179,57 @@ static int sc231ai_set_control(struct v4l2_ctrl *ctrl)
 	int ret = 0, release;
 
 	if (ctrl->id != V4L2_CID_EXPOSURE && ctrl->id != V4L2_CID_HFLIP &&
-	    ctrl->id != V4L2_CID_VFLIP)
+	    ctrl->id != V4L2_CID_VFLIP && ctrl->id != V4L2_CID_VBLANK)
 		return -EINVAL;
 	ret = pm_runtime_get_if_in_use(dev);
 	if (ret <= 0)
 		return ret;
+
+	/* Frame length (camera lock / genlock / N3 trim the rate a line or
+	 * so at a time while streaming; nobody writes this with those off,
+	 * so the default path is the mode's own VTS exactly). The range is
+	 * [SC231AI_MIN_VBLANK, SC231AI_MAX_VTS - height]: the floor keeps
+	 * height + 30 in every mode, the binned 540p included (its nominal
+	 * VTS is still 1125, so its blanking is 585 and the floor is a
+	 * rate ceiling the callers clamp far tighter than this). Hold the
+	 * register group as exposure does, so the two VTS bytes cannot
+	 * straddle two frames, then read them back: a write the sensor
+	 * did not take is an error the caller faults on, not a silent
+	 * no-op. Whether a mid-stream VTS write latches cleanly at a frame
+	 * boundary (pts continuity, no torn frame) is bench-gated, not
+	 * assumed here. The exposure ceiling follows the frame length.
+	 */
+	if (ctrl->id == V4L2_CID_VBLANK) {
+		unsigned int vts = sensor->mode->height + ctrl->val;
+		int hi, lo;
+
+		ret = sc231ai_write(sensor, 0x3812, 0x00);
+		if (!ret)
+			ret = sc231ai_write(sensor, 0x320e, vts >> 8);
+		if (!ret)
+			ret = sc231ai_write(sensor, 0x320f, vts & 0xff);
+		release = sc231ai_write(sensor, 0x3812, 0x30);
+		if (!ret)
+			ret = release;
+		/* Readback is enforced only while streaming: at stream
+		 * start the handler setup writes the nominal VTS through
+		 * here on every boot, and an unproven readback must not
+		 * become a new way for the default path to fail. */
+		if (!ret && sensor->streaming) {
+			hi = sc231ai_read(sensor, 0x320e);
+			lo = sc231ai_read(sensor, 0x320f);
+			if (hi < 0 || lo < 0)
+				ret = hi < 0 ? hi : lo;
+			else if (((hi << 8) | lo) != (int)vts)
+				ret = -EIO;
+		}
+		if (!ret)
+			ret = __v4l2_ctrl_modify_range(sensor->exposure_cluster[0], 1,
+						       vts - SC231AI_EXPOSURE_MARGIN, 1,
+						       vts - SC231AI_EXPOSURE_MARGIN);
+		pm_runtime_put(dev);
+		return ret;
+	}
 
 	/* Mirror is bits 2:1 of 0x3221, flip bits 6:5. The sensor keeps its
 	 * BGGR phase in all four combinations (P1 bench, 2026-11-04: colour
@@ -257,8 +303,17 @@ static int sc231ai_update_limits(struct sc231ai *sensor)
 	int ret;
 
 	ret = __v4l2_ctrl_modify_range(sensor->hblank, hblank, hblank, 1, hblank);
+	/* Writable (camera lock): the full range, the mode's own blanking
+	 * as the default, and the value reset to it - a trim from the old
+	 * mode must not ride into the new one. Not streaming here
+	 * (set_format/set_interval refuse while streaming), so the s_ctrl
+	 * this runs stores the value and the stream start applies it.
+	 */
 	if (!ret)
-		ret = __v4l2_ctrl_modify_range(sensor->vblank, vblank, vblank, 1, vblank);
+		ret = __v4l2_ctrl_modify_range(sensor->vblank, SC231AI_MIN_VBLANK,
+					       SC231AI_MAX_VTS - m->height, 1, vblank);
+	if (!ret)
+		ret = __v4l2_ctrl_s_ctrl(sensor->vblank, vblank);
 	if (!ret)
 		ret = __v4l2_ctrl_modify_range(sensor->exposure_cluster[0], 1,
 					       vts - SC231AI_EXPOSURE_MARGIN, 1,
@@ -588,12 +643,10 @@ static int sc231ai_probe(struct i2c_client *client)
 					   hblank, hblank, 1, hblank);
 	if (sensor->hblank)
 		sensor->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
-	sensor->vblank = v4l2_ctrl_new_std(&sensor->controls, NULL, V4L2_CID_VBLANK,
-					   vts - sensor->mode->height,
-					   vts - sensor->mode->height, 1,
+	sensor->vblank = v4l2_ctrl_new_std(&sensor->controls, &sc231ai_control_ops,
+					   V4L2_CID_VBLANK, SC231AI_MIN_VBLANK,
+					   SC231AI_MAX_VTS - sensor->mode->height, 1,
 					   vts - sensor->mode->height);
-	if (sensor->vblank)
-		sensor->vblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 	sensor->exposure_cluster[0] = v4l2_ctrl_new_std(&sensor->controls,
 		&sc231ai_control_ops, V4L2_CID_EXPOSURE,
 		1, vts - SC231AI_EXPOSURE_MARGIN, 1, vts - SC231AI_EXPOSURE_MARGIN);
