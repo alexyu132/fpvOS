@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* SmartSens SC231AI RAW10: 1920x1080 at up to 60 fps, its centre 720
  * rows, 1920x720, at up to 90 fps, and the whole array 2x2-binned,
- * 960x540 at 60 fps (sc231ai-mode.h).
+ * 960x540 at 60 fps, reported 1920x540 padded (sc231ai-mode.h).
  * Controller-independent sensor driver; board wiring belongs in firmware.
  */
 #include <linux/clk.h>
@@ -51,12 +51,17 @@ static const struct sc231ai_mode sc231ai_modes[] = {
 	/* 60 only: 90 would fit the frame-length arithmetic (750 lines,
 	 * as 720p90) but is unmeasured, so it is not offered.
 	 */
-	{ 960, 540, sc231ai_540p_bin, ARRAY_SIZE(sc231ai_540p_bin), { 60 } },
+	/* Reported 1920 wide: the padded binned line (sc231ai-mode.h).
+	 * The picture is the left 960; consumers crop to it. HBLANK then
+	 * reads 2240 - 1920 = 320, as in 1080p, and the line timing the
+	 * consumer derives from width + hblank is unchanged.
+	 */
+	{ 1920, 540, sc231ai_540p_bin, ARRAY_SIZE(sc231ai_540p_bin), { 60 } },
 };
 
 /* The mode for a requested size: nearest, but a mode whose height is
  * exactly the height asked for wins first. Plain nearest is Manhattan
- * distance, which would put 1280x720 on the binned 960x540 (error 500)
+ * distance, which would put 1280x720 on the binned 1920x540 (error 180)
  * over the centre-crop 1920x720 (640) the consumer asking for 720 rows
  * then crops columns from; the row count is the intent, the width is
  * what the sensor's lines happen to be. An exact size is a height match

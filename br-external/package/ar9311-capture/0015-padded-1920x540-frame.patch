@@ -1,0 +1,68 @@
+From: fpvOS developers
+Subject: [PATCH] media: ar-isp, ar-cvisp: accept the padded 1920x540 binned frame
+
+Bench evidence (2026-12-10): the SC231AI's bare binned 960x540
+delivers sensor/VIF frames at 60/s and CVISP configures 960x540
+correctly, but ISP irq and CVISP completions stay 0 - the ISP
+never starts on a 960-pixel active line. 1920 is its only proven
+input width (1080p, and stock/fpvOS 720p as native 1920x720);
+horizontal blanking is already 1280 cycles in the binned mode, so
+timing padding is not the refused quantity, active width is.
+
+The sensor now reports the binned mode as 1920x540 (output-width
+registers 1920, binning on; ar9311-camera sc231ai-mode.h): the
+picture is the left 960 columns and the encoder crops to it, so
+nothing past the binned array is ever coded. This patch admits
+1920x540 exactly in the shared geometry gate - its height is not
+a multiple of 8, so the fewer-rows rule alone refused it. The
+remap needs no new spellings at 1920x540: width and padded width
+are the reference's, halves become 960x270, de3d's grid 241x68
+(540 rows rounded up, as at bare 960x540). The bare 960x540 stays
+admitted: a sensor that clips its output to the binned width
+instead of padding then configures as before, and the counters
+(ISP irq / CVISP completions climbing or not) say which happened.
+
+Whether the sensor pads, repeats or garbage-fills the right half,
+and whether the ISP starts on the padded line, is the bench
+question; the mode still fails fast to 1080p60 in kestrel-air if
+no picture arrives.
+
+Upstream: not submitted
+
+diff --git a/overlay/drivers/media/artosyn/ar-frame-geom.h b/overlay/drivers/media/artosyn/ar-frame-geom.h
+index a36280e..0db9cc7 100644
+--- a/overlay/drivers/media/artosyn/ar-frame-geom.h
++++ b/overlay/drivers/media/artosyn/ar-frame-geom.h
+@@ -40,17 +40,27 @@
+ #define AR_FRAME_BIN_W		960
+ #define AR_FRAME_BIN_H		540
+ 
++/* The binned frame padded to the reference width: the sensor reports
++ * 1920x540 with binning on, because the ISP never starts on the bare
++ * 960-wide line (VIF frames climb, ISP irq/completions stay 0). The
++ * picture is the left 960 columns; the consumer crops to it.
++ */
++#define AR_FRAME_PAD_W		1920
++#define AR_FRAME_PAD_H		540
++
+ /*
+  * The frames the 1080p replay can be rewritten for, and no others:
+- * fewer rows of the 1920-wide line, in whole 8-row blocks, or the
+- * binned frame exactly. The ISP refuses anything else at pipeline
+- * start and CVISP will not guess it from the sensor format, so the
+- * chain never configures its two halves for different frames.
++ * fewer rows of the 1920-wide line, in whole 8-row blocks, the binned
++ * frame exactly, or the binned frame padded to 1920x540. The ISP
++ * refuses anything else at pipeline start and CVISP will not guess it
++ * from the sensor format, so the chain never configures its two
++ * halves for different frames.
+  */
+ static inline bool ar_frame_geom_accepted(u32 w, u32 h)
+ {
+ 	return (w == AR_FRAME_REF_W && h <= AR_FRAME_REF_H && !(h % 8)) ||
+-	       (w == AR_FRAME_BIN_W && h == AR_FRAME_BIN_H);
++	       (w == AR_FRAME_BIN_W && h == AR_FRAME_BIN_H) ||
++	       (w == AR_FRAME_PAD_W && h == AR_FRAME_PAD_H);
+ }
+ 
+ static inline bool ar_frame_geom_dim(u32 v, u32 w, u32 h, u32 *out)

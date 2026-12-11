@@ -193,7 +193,8 @@ static const struct sc231ai_reg sc231ai_720p[] = {
 	{ 0x320b, 0xd0 },
 };
 
-/* 960x540 at 60 fps: the whole array 2x2-binned. Not a vendor table for this
+/* 960x540 at 60 fps, reported as 1920x540: the whole array 2x2-binned,
+ * padded to the ISP's one proven width. Not a vendor table for this
  * sensor, and not vendor-validated on it: the binning registers (0x3215,
  * 0x3220, copied as-is; their bits are not documented here) come from
  * Rockchip's sc235hai driver, whose 640x480 mode bins the same way and whose
@@ -204,13 +205,29 @@ static const struct sc231ai_reg sc231ai_720p[] = {
  * The arithmetic is the 1080p geometry divided by two. The array window
  * stays (0,0)-(1927,1087), 1928x1088, so binning gives 964x544; offsets of
  * 2 (0x3210/0x3211, 0x3212/0x3213, where 1080p has 4) centre a 960x540
- * output (0x3208/0x3209, 0x320a/0x320b) with a 2-pixel margin each side,
- * as 1080p's 4 centres it in the same window. The line length is untouched:
- * 2240 cycles at the 151.2 MHz pixel rate is 14.81 us, so the 540 output
- * lines read out in 8.0 ms and the frame length the driver writes for
- * 60 fps is the stock 1125 lines, 585 of them blanking. Exposure and gain
- * registers are untouched too; whether the exposure half-line count counts
- * binned or unbinned rows is unmeasured.
+ * picture with a 2-pixel margin each side, as 1080p's 4 centres it in
+ * the same window. The output height is 540 (0x320a/0x320b) but the
+ * output WIDTH is written 1920 (0x3208/0x3209), not 960: bench
+ * 2026-12-10, the bare 960-wide line delivers sensor/VIF frames at
+ * 60/s and CVISP configures 960x540, yet ISP irq and CVISP completions
+ * stay 0 - the ISP never starts on a 960-pixel active line, and 1920
+ * is its only proven width (1080p; 720p is native 1920x720). Blanking
+ * is not the refused quantity: the binned line already carries 1280
+ * blanking cycles. So the sensor is told to emit 1920-wide lines from
+ * its 964-wide binned array - it may pad/repeat/garbage-fill the right
+ * half (the picture is the left 960, cropped at the encoder, so the
+ * fill is never coded), clip to 960 (no change, counters say so), or
+ * wedge until the driver reloads (stream restart rewrites the table).
+ * Bayer phase is preserved if active data starts at the same offset 2;
+ * verify colour on the bench. The line length is untouched: 2240
+ * cycles at the 151.2 MHz pixel rate is 14.81 us (1920 active + 320
+ * blanking as the sensor now reckons it), so the 540 output lines read
+ * out in 8.0 ms and the frame length the driver writes for 60 fps is
+ * the stock 1125 lines, 585 of them blanking. Exposure and gain
+ * registers are untouched too; whether the exposure half-line count
+ * counts binned or unbinned rows is unmeasured. AE/AWB statistics in
+ * the ISP describe the 1920-wide frame and may meter the fill half;
+ * check exposure behaviour on the bench.
  *
  * Geometry first, binning bits last. The delta is written while the sensor
  * is stopped, before stream-on (0x0100), so no frame sees an intermediate
@@ -220,12 +237,13 @@ static const struct sc231ai_reg sc231ai_720p[] = {
  * 0x3220, so it cannot clobber the binning bit.
  *
  * Unlike 720p's shortened column window, which the VIF never recognised,
- * a binned line really is 960 pixels on the wire; whether the front end
- * takes it is the bench question this mode exists to answer.
+ * a binned line really is 960 pixels of picture; whether the sensor pads
+ * it to 1920 on the wire and the ISP starts on it is the bench question
+ * this mode now exists to answer (counters in the checklist).
  */
 static const struct sc231ai_reg sc231ai_540p_bin[] = {
-	{ 0x3208, 0x03 },
-	{ 0x3209, 0xc0 },
+	{ 0x3208, 0x07 },	/* output width 1920: the pad (above) */
+	{ 0x3209, 0x80 },
 	{ 0x320a, 0x02 },
 	{ 0x320b, 0x1c },
 	{ 0x3210, 0x00 },
