@@ -1,0 +1,114 @@
+From: fpvOS developers
+Subject: [PATCH] media: ar-isp, ar-cvisp: accept the sensor's binned 960x540 frame
+
+The SC231AI gains a 2x2-binned 960x540 mode (ar9311-camera). Both
+geometry gates refused it: the ISP required the 1920-wide line, and
+CVISP's sensor-format guess required both dimensions a multiple of 8,
+which 540 is not. The gates now share ar_frame_geom_accepted(), which
+names exactly the frames the 1080p replay can be rewritten for: fewer
+rows of the 1920-wide line in whole 8-row blocks, as before, or
+960x540 exactly. No other geometry is admitted, and 1080p and 720p
+take the same path as before. CVISP's guess narrows to the same set:
+it previously accepted any multiple-of-8 size inside 1080p, a frame
+the ISP would then refuse, configuring the chain's halves for
+different frames.
+
+The remap needs no new spellings. Checked against the replay tables:
+every frame register the ISP prefix and the CVISP tables write last
+holds a value the remap recognises, and at 960x540 the halves become
+480x270, the padded width 968 and de3d's grid 121x68 (540 rows
+rounded up to whole blocks; whether the block wants the round-up is
+unmeasured). de3d's derived registers read the padded width back
+from 0x2e04, so they follow to 968 without a second source of truth;
+their line-delay blanking term grows accordingly, which is the
+vendor formula applied to the shorter line, not a measured delay.
+
+LTM still keeps its 1080p frame (0x2804), as it does at 720p. At half
+width the frame occupies the first half of its tile grid; its page
+is an identity curve, but the effect is unmeasured.
+
+Upstream: not submitted
+
+diff --git a/overlay/drivers/media/artosyn/ar-cvisp.c b/overlay/drivers/media/artosyn/ar-cvisp.c
+index abef33a..e54e6d4 100644
+--- a/overlay/drivers/media/artosyn/ar-cvisp.c
++++ b/overlay/drivers/media/artosyn/ar-cvisp.c
+@@ -331,8 +331,7 @@ static void ar_cvisp_frame(struct ar_cvisp *cv, u32 *w, u32 *h)
+ 		*w = cv->frame_w;
+ 		*h = cv->frame_h;
+ 	} else if (!ar_vif_get_input_format(&fmt) && fmt.width && fmt.height &&
+-		   fmt.width <= AR_CVISP_WIDTH && fmt.height <= AR_CVISP_HEIGHT &&
+-		   !(fmt.width % 8) && !(fmt.height % 8)) {
++		   ar_frame_geom_accepted(fmt.width, fmt.height)) {
+ 		*w = fmt.width;
+ 		*h = fmt.height;
+ 	}
+diff --git a/overlay/drivers/media/artosyn/ar-frame-geom.h b/overlay/drivers/media/artosyn/ar-frame-geom.h
+index c290f79..a36280e 100644
+--- a/overlay/drivers/media/artosyn/ar-frame-geom.h
++++ b/overlay/drivers/media/artosyn/ar-frame-geom.h
+@@ -12,8 +12,13 @@
+  *   grid8      de3d's 8-pixel grid of the padded frame, 241<<16|135
+  *
+  * ar_frame_geom_remap() rewrites such a value for a frame of w x h, so
+- * 1080p's replay drives a 720p frame. It is applied only to the registers
+- * the audit attributes to the frame (the lists in the drivers), never by
++ * 1080p's replay drives a 720p frame, or the SC231AI's 2x2-binned
++ * 960x540: the halves become 480 and 270 (960 and 540 in the replay are
++ * the 1080p frame's halves, never the binned frame's full size, because
++ * the replay was recorded at 1080p), the padded width 968, and de3d's
++ * grid 121x68, the 540 rows rounded up to whole 8-row blocks. It is
++ * applied only to the registers the audit attributes to the frame (the
++ * lists in the drivers), never by
+  * value alone: 0x780 is also a descriptor length (ISP 0x0024), and the
+  * strides (2048) stay as they are, since a 1280-pixel line fits in a 2048 one.
+  * A value the remap does not recognise is returned unchanged.
+@@ -27,6 +32,27 @@
+ #define AR_FRAME_REF_W		1920
+ #define AR_FRAME_REF_H		1080
+ 
++/* The SC231AI's 2x2-binned frame: half the reference in both dimensions.
++ * Its height is not a multiple of 8 (540 % 8 is 4), so the gates that
++ * keep the replay to frames it can be rewritten for take it by exact
++ * size, not by relaxing the multiple-of-8 rule for other heights.
++ */
++#define AR_FRAME_BIN_W		960
++#define AR_FRAME_BIN_H		540
++
++/*
++ * The frames the 1080p replay can be rewritten for, and no others:
++ * fewer rows of the 1920-wide line, in whole 8-row blocks, or the
++ * binned frame exactly. The ISP refuses anything else at pipeline
++ * start and CVISP will not guess it from the sensor format, so the
++ * chain never configures its two halves for different frames.
++ */
++static inline bool ar_frame_geom_accepted(u32 w, u32 h)
++{
++	return (w == AR_FRAME_REF_W && h <= AR_FRAME_REF_H && !(h % 8)) ||
++	       (w == AR_FRAME_BIN_W && h == AR_FRAME_BIN_H);
++}
++
+ static inline bool ar_frame_geom_dim(u32 v, u32 w, u32 h, u32 *out)
+ {
+ 	switch (v) {
+diff --git a/overlay/drivers/media/artosyn/ar-isp-main.c b/overlay/drivers/media/artosyn/ar-isp-main.c
+index a5a5c53..5bc714e 100644
+--- a/overlay/drivers/media/artosyn/ar-isp-main.c
++++ b/overlay/drivers/media/artosyn/ar-isp-main.c
+@@ -812,11 +812,12 @@ int ar_isp_pipeline_start(void)
+ 	    !isp->tone || !isp->rro || !isp->rro_face || !isp->hist ||
+ 	    !isp->ltm_page || !isp->ltm_stats || !isp->de3d[0] ||
+ 	    !isp->de3d[1] || !isp->de3d[2]) return -ENOMEM;
+-	/* Fewer rows only: the lines stay the 1080p mode's, the one line de3d's
+-	 * recovered delay (AR_ISP_DE3D_HTS) is for.
++	/* Fewer rows of the 1080p line, the one line de3d's recovered delay
++	 * (AR_ISP_DE3D_HTS) is for, or the binned 960x540 frame, whose sensor
++	 * line is the same length in cycles at half the pixels: the frames
++	 * ar_frame_geom_accepted() names, and no others.
+ 	 */
+-	if (fmt.width != AR_FRAME_REF_W || fmt.height > AR_FRAME_REF_H ||
+-	    fmt.height % 8)
++	if (!ar_frame_geom_accepted(fmt.width, fmt.height))
+ 		return -EINVAL;
+ 	isp->frame_w = fmt.width;
+ 	isp->frame_h = fmt.height;

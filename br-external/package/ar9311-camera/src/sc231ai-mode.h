@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* P1_SKY 1.0.44 SC231AI 1080p60 RAW10 mode, 24 MHz input.
- * Every mode starts from this table; see sc231ai_720p below.
+ * Every mode starts from this table; see the deltas below.
  * Register data recovered in order from libsns_sc231ai.so, SHA256
  * a51a9a67ff5343c1c8bc5868094d5850b5c7d4ddac58749833e4dc83d4a5dc63.
  * The final 0x0100=1 belongs to stream-on, after control setup.
@@ -191,6 +191,49 @@ static const struct sc231ai_reg sc231ai_720p[] = {
 	{ 0x3207, 0x8b },
 	{ 0x320a, 0x02 },
 	{ 0x320b, 0xd0 },
+};
+
+/* 960x540 at 60 fps: the whole array 2x2-binned. Not a vendor table for this
+ * sensor, and not vendor-validated on it: the binning registers (0x3215,
+ * 0x3220, copied as-is; their bits are not documented here) come from
+ * Rockchip's sc235hai driver, whose 640x480 mode bins the same way and whose
+ * chip ID is also 0xcb6a, the ID this driver checks at probe. Everything
+ * else is the 1080p60 table above, PLL, lanes, RAW10 and analogue timing
+ * included, with only the output geometry halved to match.
+ *
+ * The arithmetic is the 1080p geometry divided by two. The array window
+ * stays (0,0)-(1927,1087), 1928x1088, so binning gives 964x544; offsets of
+ * 2 (0x3210/0x3211, 0x3212/0x3213, where 1080p has 4) centre a 960x540
+ * output (0x3208/0x3209, 0x320a/0x320b) with a 2-pixel margin each side,
+ * as 1080p's 4 centres it in the same window. The line length is untouched:
+ * 2240 cycles at the 151.2 MHz pixel rate is 14.81 us, so the 540 output
+ * lines read out in 8.0 ms and the frame length the driver writes for
+ * 60 fps is the stock 1125 lines, 585 of them blanking. Exposure and gain
+ * registers are untouched too; whether the exposure half-line count counts
+ * binned or unbinned rows is unmeasured.
+ *
+ * Geometry first, binning bits last. The delta is written while the sensor
+ * is stopped, before stream-on (0x0100), so no frame sees an intermediate
+ * state either way; the order is for the reader, and so that binning is
+ * never switched on against the 1920x1080 output size if this table is
+ * ever applied to a running sensor. The flip control writes 0x3221, not
+ * 0x3220, so it cannot clobber the binning bit.
+ *
+ * Unlike 720p's shortened column window, which the VIF never recognised,
+ * a binned line really is 960 pixels on the wire; whether the front end
+ * takes it is the bench question this mode exists to answer.
+ */
+static const struct sc231ai_reg sc231ai_540p_bin[] = {
+	{ 0x3208, 0x03 },
+	{ 0x3209, 0xc0 },
+	{ 0x320a, 0x02 },
+	{ 0x320b, 0x1c },
+	{ 0x3210, 0x00 },
+	{ 0x3211, 0x02 },
+	{ 0x3212, 0x00 },
+	{ 0x3213, 0x02 },
+	{ 0x3215, 0x31 },
+	{ 0x3220, 0x01 },
 };
 
 #endif

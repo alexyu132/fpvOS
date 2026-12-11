@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* SmartSens SC231AI RAW10: 1920x1080 at up to 60 fps, and its centre 720
- * rows, 1920x720, at up to 90 fps (sc231ai-mode.h).
+/* SmartSens SC231AI RAW10: 1920x1080 at up to 60 fps, its centre 720
+ * rows, 1920x720, at up to 90 fps, and the whole array 2x2-binned,
+ * 960x540 at 60 fps (sc231ai-mode.h).
  * Controller-independent sensor driver; board wiring belongs in firmware.
  */
 #include <linux/clk.h>
@@ -31,7 +32,7 @@
 static const s64 sc231ai_link_frequencies[] = { 378000000 };
 
 /* The mode the sensor starts in, for a pipeline that sets no format:
- * 1080p60, 1080p50, 1080p30, 720p90 or 720p60.
+ * 1080p60, 1080p50, 1080p30, 720p90, 720p60 or 540p60.
  */
 static char *mode = "1080p60";
 module_param(mode, charp, 0444);
@@ -47,7 +48,44 @@ struct sc231ai_mode {
 static const struct sc231ai_mode sc231ai_modes[] = {
 	{ 1920, 1080, NULL, 0, { 60, 50, 30 } },
 	{ 1920, 720, sc231ai_720p, ARRAY_SIZE(sc231ai_720p), { 90, 60 } },
+	/* 60 only: 90 would fit the frame-length arithmetic (750 lines,
+	 * as 720p90) but is unmeasured, so it is not offered.
+	 */
+	{ 960, 540, sc231ai_540p_bin, ARRAY_SIZE(sc231ai_540p_bin), { 60 } },
 };
+
+/* The mode for a requested size: nearest, but a mode whose height is
+ * exactly the height asked for wins first. Plain nearest is Manhattan
+ * distance, which would put 1280x720 on the binned 960x540 (error 500)
+ * over the centre-crop 1920x720 (640) the consumer asking for 720 rows
+ * then crops columns from; the row count is the intent, the width is
+ * what the sensor's lines happen to be. An exact size is a height match
+ * at width error 0, so it always wins. Anything else keeps the plain
+ * nearest behaviour the two 1920-wide modes had.
+ */
+static const struct sc231ai_mode *sc231ai_find_mode(unsigned int width,
+						    unsigned int height)
+{
+	const struct sc231ai_mode *best = NULL;
+	unsigned int best_error = ~0U, i;
+
+	for (i = 0; i < ARRAY_SIZE(sc231ai_modes); i++) {
+		const struct sc231ai_mode *m = &sc231ai_modes[i];
+		unsigned int error;
+
+		if (m->height != height)
+			continue;
+		error = abs((int)m->width - (int)width);
+		if (error < best_error) {
+			best = m;
+			best_error = error;
+		}
+	}
+	if (best)
+		return best;
+	return v4l2_find_nearest_size(sc231ai_modes, ARRAY_SIZE(sc231ai_modes),
+				      width, height, width, height);
+}
 
 /* The frame length for a rate, as stock stretches its one mode: the pixel
  * rate over the line length and the rate. 0 if the rate does not fit.
@@ -308,9 +346,7 @@ static int sc231ai_set_format(struct v4l2_subdev *sd,
 
 	if (fmt->pad)
 		return -EINVAL;
-	m = v4l2_find_nearest_size(sc231ai_modes, ARRAY_SIZE(sc231ai_modes),
-				   width, height, fmt->format.width,
-				   fmt->format.height);
+	m = sc231ai_find_mode(fmt->format.width, fmt->format.height);
 	sc231ai_format(m, &fmt->format);
 	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
 		if (sensor->streaming)
@@ -377,10 +413,8 @@ static int sc231ai_set_interval(struct v4l2_subdev *sd,
 	if (interval->pad || interval->stream)
 		return -EINVAL;
 	if (interval->which == V4L2_SUBDEV_FORMAT_TRY)
-		m = v4l2_find_nearest_size(sc231ai_modes, ARRAY_SIZE(sc231ai_modes),
-					   width, height,
-					   v4l2_subdev_state_get_format(state, 0)->width,
-					   v4l2_subdev_state_get_format(state, 0)->height);
+		m = sc231ai_find_mode(v4l2_subdev_state_get_format(state, 0)->width,
+				      v4l2_subdev_state_get_format(state, 0)->height);
 	want = interval->interval.numerator ?
 	       DIV_ROUND_CLOSEST(interval->interval.denominator,
 				 interval->interval.numerator) : m->fps[0];
@@ -631,5 +665,5 @@ static struct i2c_driver sc231ai_driver = {
 	.remove = sc231ai_remove,
 };
 module_i2c_driver(sc231ai_driver);
-MODULE_DESCRIPTION("SmartSens SC231AI RAW10 sensor, 1080p and its centre 720 rows");
+MODULE_DESCRIPTION("SmartSens SC231AI RAW10: 1080p, centre 720 rows, binned 540p");
 MODULE_LICENSE("GPL");
