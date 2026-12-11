@@ -3,7 +3,9 @@
  * 720 rows, 1920x720, at up to 90 fps (sc231ai-mode.h). There is no
  * 540-row sensor mode: the 960x540 picture is the CVISP dvp_scaler's
  * 2:1 output from this sensor's full 1920x1080 (ar-cvisp scaler540),
- * so the 540p60 pipeline mode loads this driver in 1080p60.
+ * so the 540p60 pipeline mode loads this driver in 1080p60. The one
+ * exception is the bench-only binned 960x544 (544p60, default off):
+ * the height-alignment discriminator for the ISP's binned refusal.
  * Controller-independent sensor driver; board wiring belongs in firmware.
  */
 #include <linux/clk.h>
@@ -34,7 +36,7 @@
 static const s64 sc231ai_link_frequencies[] = { 378000000 };
 
 /* The mode the sensor starts in, for a pipeline that sets no format:
- * 1080p60, 1080p50, 1080p30, 720p90 or 720p60.
+ * 1080p60, 1080p50, 1080p30, 720p90, 720p60 or 544p60 (bench binned).
  */
 static char *mode = "1080p60";
 module_param(mode, charp, 0444);
@@ -50,6 +52,10 @@ struct sc231ai_mode {
 static const struct sc231ai_mode sc231ai_modes[] = {
 	{ 1920, 1080, NULL, 0, { 60, 50, 30 } },
 	{ 1920, 720, sc231ai_720p, ARRAY_SIZE(sc231ai_720p), { 90, 60 } },
+	/* Bench only, default off: binned 960x544, the height-alignment
+	 * discriminator (sc231ai-mode.h). HBLANK reads 2240 - 960 = 1280.
+	 */
+	{ 960, 544, sc231ai_544p_bin, ARRAY_SIZE(sc231ai_544p_bin), { 60 } },
 };
 
 /* The mode for a requested size: nearest, but a mode whose height is
@@ -361,9 +367,9 @@ static int sc231ai_stream(struct v4l2_subdev *sd, int enable)
 		goto power_off;
 	sensor->streaming = true;
 	/* Verified readback of the binning registers 0x3215/0x3220:
-	 * no mode bins, so these must read their 1080p values in every
-	 * mode - the bench evidence stream start applied the table as
-	 * written. */
+	 * only the bench 544p60 bins, so these read their 1080p values
+	 * in every other mode and 0x31/0x01 there - the bench evidence
+	 * stream start applied the table as written. */
 	dev_info(sd->dev, "streaming %ux%u at %u fps: 0x0100=%02x 0x3215=%02x 0x3220=%02x\n",
 		 sensor->mode->width, sensor->mode->height, sensor->fps,
 		 sc231ai_read(sensor, 0x0100), sc231ai_read(sensor, 0x3215),

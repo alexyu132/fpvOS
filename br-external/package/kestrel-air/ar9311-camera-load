@@ -5,7 +5,9 @@
 # load and never torn down (ar-cvisp), so another mode is another load.
 # 540p60 is a pipeline mode, not a sensor mode: the sensor stays in its
 # proven 1080p60 full readout and ar-cvisp's dvp_scaler outputs 960x540
-# (scaler540=1, capture patch 0017).
+# (scaler540=1, capture patch 0017). 544p60 is the bench binned variant
+# (sensor binned 960x544, scaler off, capture patch 0018): it passes
+# through as a sensor mode of the same name.
 # Without MODE: the mode loaded now, else 1080p60.
 # Nothing may hold the camera nodes open: stop the encoder and the AE/AWB
 # services first. kestrel-air does, through its camera pipeline.

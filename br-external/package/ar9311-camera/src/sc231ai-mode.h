@@ -200,6 +200,36 @@ static const struct sc231ai_reg sc231ai_720p[] = {
  * from the CVISP dvp_scaler's 2:1 template output on this sensor's
  * full 1920x1080 readout (ar-cvisp scaler540, capture patch 0017):
  * readout stays 16.0 ms, the field of view is the whole array.
+ *
+ * One bench exception, default off (the ground's Binned 544 toggle):
+ * 960x544 2x2-binned, to test whether the ISP's refusal of the binned
+ * 960x540 was the 540 height not being a multiple of 8 (720/1080 are)
+ * rather than the 960 width. The fpvOS gate code does not reject 540:
+ * ar_frame_geom_accepted admits 960x540 and 1920x540 by exact size, so
+ * if height alignment is the blocker it is in the hardware, not the
+ * driver. This mode declares the same binned geometry at 544 rows
+ * (a multiple of 8); the encoder crops 544 -> 540. If ISP irq and
+ * CVISP completions climb here where 960x540 stayed at 0, height was
+ * the blocker; if they stay 0, the 960-wide line is. The binning
+ * registers (0x3215, 0x3220, bits undocumented here) are the old
+ * binned table's, from Rockchip's sc235hai driver (same chip ID
+ * 0xcb6a); everything else is the 1080p60 table with output geometry
+ * halved. The array window stays 1928x1088, so binning gives
+ * 964x544; x offset 2 centres the 960 output, y offset 0 takes all
+ * 544 rows. Line length untouched (2240 cycles, 14.81 us), so 544
+ * lines read out in 8.1 ms and 60 fps is the stock 1125-line frame.
  */
+static const struct sc231ai_reg sc231ai_544p_bin[] = {
+	{ 0x3208, 0x03 },
+	{ 0x3209, 0xc0 },
+	{ 0x320a, 0x02 },
+	{ 0x320b, 0x20 },
+	{ 0x3210, 0x00 },
+	{ 0x3211, 0x02 },
+	{ 0x3212, 0x00 },
+	{ 0x3213, 0x00 },
+	{ 0x3215, 0x31 },
+	{ 0x3220, 0x01 },
+};
 
 #endif

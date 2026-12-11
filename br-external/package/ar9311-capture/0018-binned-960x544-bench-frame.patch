@@ -1,0 +1,64 @@
+From: fpvOS developers
+Subject: [PATCH] media: ar-isp, ar-cvisp: admit the bench binned 960x544 frame
+
+Alex's hypothesis: the ISP refuses non-multiple-of-8 geometry,
+540 is not a multiple of 8, and stock 720/1080 are - that may
+explain why the binned 960x540 never started the ISP (VIF frames
+at rate, ISP irq and CVISP completions 0).
+
+The gate code itself does not reject 540: ar_frame_geom_accepted
+admits 960x540 and 1920x540 by exact size (patches 0012/0015), so
+pipeline start lets both through and the refusal, if alignment
+is the cause, is in the hardware. The discriminator is the same
+binned declaration at 544 rows, a multiple of 8: sc231ai 544p60
+(bench only, default off, ground Binned 544 toggle), encoder
+crops 544 -> 540, announced picture stays 960x540, fail-fast to
+1080p60 unchanged. ISP irq/completions climbing here where
+960x540 stayed at 0 names height alignment; staying at 0 names
+the 960-wide line. The scaler 540p path is the default and is
+untouched.
+
+Admit 960x544 by exact size in the shared gate; the remap needs
+no new spellings (halves 480x272, de3d grid 121x68).
+
+Upstream: not submitted
+
+diff -ruN a/overlay/drivers/media/artosyn/ar-frame-geom.h b/overlay/drivers/media/artosyn/ar-frame-geom.h
+--- a/overlay/drivers/media/artosyn/ar-frame-geom.h
++++ b/overlay/drivers/media/artosyn/ar-frame-geom.h
+@@ -54,10 +54,24 @@
+ #define AR_FRAME_PAD_W		1920
+ #define AR_FRAME_PAD_H		540
+ 
++/* The bench binned frame at a multiple-of-8 height: 960x544, the
++ * height-alignment discriminator for the ISP's refusal of the binned
++ * 960x540 (540 is not a multiple of 8; 720 and 1080 are). This gate
++ * does not reject 540 - the exact-size admissions above prove the
++ * driver lets it through - so if alignment is the blocker it is in
++ * the hardware. The sensor declares 960x544 binned (sc231ai 544p60,
++ * default off, ground Binned 544 toggle) and the encoder crops
++ * 544 -> 540. Admitted by exact size, like the frames above; the
++ * remap needs no new spellings (halves 480x272, de3d grid 121x68).
++ */
++#define AR_FRAME_BIN544_W	960
++#define AR_FRAME_BIN544_H	544
++
+ /*
+  * The frames the 1080p replay can be rewritten for, and no others:
+  * fewer rows of the 1920-wide line, in whole 8-row blocks, the binned
+- * frame exactly, or the native 1920x540 centre-rows frame. The ISP
++ * frame exactly, the native 1920x540 centre-rows frame, or the bench
++ * binned 960x544. The ISP
+  * refuses anything else at pipeline start and CVISP will not guess it
+  * from the sensor format, so the chain never configures its two
+  * halves for different frames.
+@@ -66,7 +80,8 @@
+ {
+ 	return (w == AR_FRAME_REF_W && h <= AR_FRAME_REF_H && !(h % 8)) ||
+ 	       (w == AR_FRAME_BIN_W && h == AR_FRAME_BIN_H) ||
+-	       (w == AR_FRAME_PAD_W && h == AR_FRAME_PAD_H);
++	       (w == AR_FRAME_PAD_W && h == AR_FRAME_PAD_H) ||
++	       (w == AR_FRAME_BIN544_W && h == AR_FRAME_BIN544_H);
+ }
+ 
+ static inline bool ar_frame_geom_dim(u32 v, u32 w, u32 h, u32 *out)
