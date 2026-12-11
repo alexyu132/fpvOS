@@ -1,0 +1,113 @@
+From: fpvOS developers
+Subject: [PATCH] media: wave5: AR9311 codec clock module parameter
+
+The Wave521C core (encoder on the air unit, decoder on the goggles,
+one core and one clock either way) runs at whatever rate the
+bootloader left in register 0x0a104018; the driver only set the
+gate bit. Vendor libmpp_service decoded (run 28): low half is
+sel[10:8] / div_enc[6:0] / gate bit 12, high half is JPEG.
+Sources: sel 1=fix500, 2=fix400, 3=fix333, 4=adc600. The vendor
+ar_video_h26x_change_clock caps requests at 300 MHz ("over
+signoff") and ar_clk_set_freq never changes the mux, only
+re-dividing the current source, so rates above the cap need the
+direct sel/div write this parameter does: 300=adc600/2,
+400=fix400, 500=fix500, 600=adc600. 0, the default, leaves the
+bootloader rate untouched, so an image that never writes the
+parameter behaves exactly as before. Vendor changes sel/div as
+one live RMW with no gate cycling; mirrored here, preserving the
+gate bit and the JPEG half, with old/new/readback logged. A rate
+written before probe is applied in the power-on sequence.
+
+Bench only until flown: 600 MHz is twice the vendor signoff cap.
+Userspace owns the fail-safe (temperature watch and revert).
+
+---
+--- a/drivers/media/platform/chips-media/wave5/wave5-vpu.c
++++ b/drivers/media/platform/chips-media/wave5/wave5-vpu.c
+@@ -35,6 +35,73 @@
+ static int vpu_poll_interval = 5;
+ module_param(vpu_poll_interval, int, 0644);
+ 
++/* AR9311 codec (Wave521C venc/vdec, one core) clock, run 28 bench.
++ * Register 0x0a104018 low half: sel[10:8], div_enc[6:0] (div=enc+1),
++ * gate bit 12; the high half is JPEG and is preserved. Decoded from
++ * vendor libmpp_service (ar9311_clock_list venc entry, ar_clk_set_freq):
++ * sel 1=fix500, 2=fix400, 3=fix333, 4=adc600. The vendor
++ * ar_video_h26x_change_clock caps requests at 300 MHz ("over signoff")
++ * and never changes the mux, only re-dividing the current source, so
++ * 500/600 here are direct sel/div writes: 300=adc600/2, 400=fix400,
++ * 500=fix500, 600=adc600. 0 (default) leaves the bootloader rate
++ * untouched. Vendor changes sel/div as one live RMW with no gate
++ * cycling; we mirror that, preserving the gate and JPEG half. */
++static void __iomem *wave5_codec_clock;
++static int codec_clock_mhz;
++
++static u32 wave5_codec_clock_value(int mhz)
++{
++	switch (mhz) {
++	case 300: return 0x1401;
++	case 400: return 0x1200;
++	case 500: return 0x1100;
++	case 600: return 0x1400;
++	default: return 0;
++	}
++}
++
++static void wave5_codec_clock_apply(void)
++{
++	u32 old, new;
++
++	if (!wave5_codec_clock || !codec_clock_mhz)
++		return;
++	old = readl(wave5_codec_clock);
++	new = (old & ~0x077f) | wave5_codec_clock_value(codec_clock_mhz) |
++	      BIT(12);
++	writel(new, wave5_codec_clock);
++	pr_info("wave5: codec clock %d MHz, register %#x -> %#x (readback %#x)\n",
++		codec_clock_mhz, old, new, readl(wave5_codec_clock));
++}
++
++static int wave5_codec_clock_set(const char *val,
++				 const struct kernel_param *kp)
++{
++	int mhz, ret = kstrtoint(val, 0, &mhz);
++
++	if (ret)
++		return ret;
++	if (mhz && !wave5_codec_clock_value(mhz))
++		return -EINVAL;
++	codec_clock_mhz = mhz;
++	wave5_codec_clock_apply();
++	return 0;
++}
++
++static int wave5_codec_clock_get(char *buffer,
++				 const struct kernel_param *kp)
++{
++	return sprintf(buffer, "%d\n", codec_clock_mhz);
++}
++
++static const struct kernel_param_ops wave5_codec_clock_ops = {
++	.set = wave5_codec_clock_set,
++	.get = wave5_codec_clock_get,
++};
++module_param_cb(codec_clock_mhz, &wave5_codec_clock_ops, NULL, 0644);
++MODULE_PARM_DESC(codec_clock_mhz,
++		 "AR9311 codec clock MHz: 0 bootloader rate (default), 300, 400, 500 or 600");
++
+ int wave5_vpu_wait_interrupt(struct vpu_instance *inst, unsigned int timeout)
+ {
+ 	int ret;
+@@ -283,8 +350,11 @@
+ 	if (IS_ERR(clock))
+ 		return PTR_ERR(clock);
+ 
+-	/* Enable the existing codec clock source, without changing its mux/rate. */
++	/* Enable the existing codec clock source; a codec_clock_mhz
++	 * written before probe is applied here, else mux/rate untouched. */
++	wave5_codec_clock = clock;
+ 	writel(readl(clock) | BIT(12), clock);
++	wave5_codec_clock_apply();
+ 	writel((readl(crg + 0x008) & 0xffffe000) | BIT(13), crg + 0x008);
+ 	writel(0x00acce55, crg + 0x200);
+ 	writel(readl(crg + 0x204) | 0x00404040, crg + 0x204);
