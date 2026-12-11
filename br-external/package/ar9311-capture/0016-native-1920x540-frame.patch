@@ -1,0 +1,52 @@
+From: fpvOS developers
+Subject: [PATCH] media: ar-isp, ar-cvisp: 1920x540 is the native centre-rows frame
+
+The pad candidate (binning on, output width written 1920, picture
+in the left 960) still did not work on device. The sensor's 540p
+mode is now native: centre 540 rows at the full 1920 width, no
+binning, the 720p construction taken to 540 rows (ar9311-camera
+sc231ai-mode.h), and the encoder centre-crops the announced
+960x540 picture. The frame geometry is the same 1920x540 patch
+0015 admitted, so the gate and the remap (halves 960x270, de3d
+grid 241x68) are unchanged; only the comments that described the
+padded binned frame are corrected, so the next reader does not
+re-derive the dead candidate from them. The bare 960x540 stays
+admitted exactly as before - no sensor mode emits it now, and
+removing it from the gate is a separate, unmeasured change.
+
+There is no CVISP scale-down to a 960x540 output: the block has
+one output plane triplet at the frame size, and out_size2 is the
+half-size spelling of the frame geometry among the remapped
+registers, not a second scaled output.
+
+Upstream: not submitted
+
+diff --git a/overlay/drivers/media/artosyn/ar-frame-geom.h b/overlay/drivers/media/artosyn/ar-frame-geom.h
+--- a/overlay/drivers/media/artosyn/ar-frame-geom.h
++++ b/overlay/drivers/media/artosyn/ar-frame-geom.h
+@@ -40,10 +40,12 @@
+ #define AR_FRAME_BIN_W		960
+ #define AR_FRAME_BIN_H		540
+ 
+-/* The binned frame padded to the reference width: the sensor reports
+- * 1920x540 with binning on, because the ISP never starts on the bare
+- * 960-wide line (VIF frames climb, ISP irq/completions stay 0). The
+- * picture is the left 960 columns; the consumer crops to it.
++/* The native 540-row frame at the reference width: the sensor reads
++ * its centre 540 rows at 1920 wide, no binning (the binned and
++ * padded candidates are dead on device; the ISP never starts on
++ * the bare 960-wide line). The announced picture is the centre
++ * 960 columns; the consumer crops to it. Its height is not a
++ * multiple of 8, so it is admitted by exact size.
+  */
+ #define AR_FRAME_PAD_W		1920
+ #define AR_FRAME_PAD_H		540
+@@ -51,7 +53,7 @@
+ /*
+  * The frames the 1080p replay can be rewritten for, and no others:
+  * fewer rows of the 1920-wide line, in whole 8-row blocks, the binned
+- * frame exactly, or the binned frame padded to 1920x540. The ISP
++ * frame exactly, or the native 1920x540 centre-rows frame. The ISP
+  * refuses anything else at pipeline start and CVISP will not guess it
+  * from the sensor format, so the chain never configures its two
+  * halves for different frames.

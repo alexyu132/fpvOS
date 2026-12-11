@@ -193,65 +193,51 @@ static const struct sc231ai_reg sc231ai_720p[] = {
 	{ 0x320b, 0xd0 },
 };
 
-/* 960x540 at 60 fps, reported as 1920x540: the whole array 2x2-binned,
- * padded to the ISP's one proven width. Not a vendor table for this
- * sensor, and not vendor-validated on it: the binning registers (0x3215,
- * 0x3220, copied as-is; their bits are not documented here) come from
- * Rockchip's sc235hai driver, whose 640x480 mode bins the same way and whose
- * chip ID is also 0xcb6a, the ID this driver checks at probe. Everything
- * else is the 1080p60 table above, PLL, lanes, RAW10 and analogue timing
- * included, with only the output geometry halved to match.
+/* 540 rows at 60 fps, native 1920 wide: the centre 540 rows of the
+ * array, no binning - the 720p construction (fewer rows of the
+ * 1920-wide line) taken to 540. The announced picture is 960x540:
+ * the encoder centre-crops the columns (kestrel-air crop_x 480), so
+ * the picture is the array's centre quarter - half the field of
+ * view in both axes, aspect exact. Readout is 540 lines at the
+ * stock 14.81 us line, 8.0 ms; frame length for 60 fps is the stock
+ * 1125 lines, 585 of them blanking.
  *
- * The arithmetic is the 1080p geometry divided by two. The array window
- * stays (0,0)-(1927,1087), 1928x1088, so binning gives 964x544; offsets of
- * 2 (0x3210/0x3211, 0x3212/0x3213, where 1080p has 4) centre a 960x540
- * picture with a 2-pixel margin each side, as 1080p's 4 centres it in
- * the same window. The output height is 540 (0x320a/0x320b) but the
- * output WIDTH is written 1920 (0x3208/0x3209), not 960: bench
- * 2026-12-10, the bare 960-wide line delivers sensor/VIF frames at
- * 60/s and CVISP configures 960x540, yet ISP irq and CVISP completions
- * stay 0 - the ISP never starts on a 960-pixel active line, and 1920
- * is its only proven width (1080p; 720p is native 1920x720). Blanking
- * is not the refused quantity: the binned line already carries 1280
- * blanking cycles. So the sensor is told to emit 1920-wide lines from
- * its 964-wide binned array - it may pad/repeat/garbage-fill the right
- * half (the picture is the left 960, cropped at the encoder, so the
- * fill is never coded), clip to 960 (no change, counters say so), or
- * wedge until the driver reloads (stream restart rewrites the table).
- * Bayer phase is preserved if active data starts at the same offset 2;
- * verify colour on the bench. The line length is untouched: 2240
- * cycles at the 151.2 MHz pixel rate is 14.81 us (1920 active + 320
- * blanking as the sensor now reckons it), so the 540 output lines read
- * out in 8.0 ms and the frame length the driver writes for 60 fps is
- * the stock 1125 lines, 585 of them blanking. Exposure and gain
- * registers are untouched too; whether the exposure half-line count
- * counts binned or unbinned rows is unmeasured. AE/AWB statistics in
- * the ISP describe the 1920-wide frame and may meter the fill half;
- * check exposure behaviour on the bench.
+ * This replaces the 2x2-binned candidates, both dead on device:
+ * the bare binned 960x540 delivered sensor/VIF frames at 60/s with
+ * ISP irq and CVISP completions at 0 (the ISP never starts on a
+ * 960-pixel active line), and the pad candidate (binning on,
+ * output width written 1920) still did not work flown/bench
+ * 2026-12-11. 1920 is the ISP's only proven input width (1080p,
+ * and 720p as native 1920x720), so this mode keeps it and crops
+ * rows only, exactly as 720p does. There is no CVISP scale-down
+ * to 960x540 to use instead: ar-cvisp has one output plane triplet
+ * at the frame size, and out_size2 (0x8010) is the half-size
+ * spelling of the frame geometry (960x540 at 1080p, 960x360 at
+ * 720p, 960x270 here) among the remapped frame registers, not a
+ * second scaled output - no second plane bases exist in the
+ * driver. A scaled full-FOV 960x540 would need the separate DTS
+ * scaler block or a Wave5 encode-side scale, neither established.
  *
- * Geometry first, binning bits last. The delta is written while the sensor
- * is stopped, before stream-on (0x0100), so no frame sees an intermediate
- * state either way; the order is for the reader, and so that binning is
- * never switched on against the 1920x1080 output size if this table is
- * ever applied to a running sensor. The flip control writes 0x3221, not
- * 0x3220, so it cannot clobber the binning bit.
- *
- * Unlike 720p's shortened column window, which the VIF never recognised,
- * a binned line really is 960 pixels of picture; whether the sensor pads
- * it to 1920 on the wire and the ISP starts on it is the bench question
- * this mode now exists to answer (counters in the checklist).
+ * Register delta, as 720p's: row window 270-817 (0x3202/0x3203,
+ * 0x3206/0x3207 - 548 rows, the output plus the same 8-row margin
+ * 1080p and 720p keep, centred in the 1088-row window; even start,
+ * so Bayer phase matches 720p's 180), output height 540
+ * (0x320a/0x320b). Output width 1920 and both offsets stay the
+ * 1080p table's 4. No binning registers (0x3215/0x3220 untouched,
+ * as in 1080p/720p). Exposure/gain untouched; AE/AWB statistics
+ * describe the full 1920x540 frame, wider than the coded centre -
+ * check exposure behaviour on the bench. Whether the ISP starts
+ * and completes at 1920x540 (height not a multiple of 8; the
+ * capture gate admits it exactly, patch 0015/0016) is the bench
+ * question; kestrel-air fails fast to 1080p60 if no picture comes.
  */
-static const struct sc231ai_reg sc231ai_540p_bin[] = {
-	{ 0x3208, 0x07 },	/* output width 1920: the pad (above) */
-	{ 0x3209, 0x80 },
+static const struct sc231ai_reg sc231ai_540p[] = {
+	{ 0x3202, 0x01 },
+	{ 0x3203, 0x0e },
+	{ 0x3206, 0x03 },
+	{ 0x3207, 0x31 },
 	{ 0x320a, 0x02 },
 	{ 0x320b, 0x1c },
-	{ 0x3210, 0x00 },
-	{ 0x3211, 0x02 },
-	{ 0x3212, 0x00 },
-	{ 0x3213, 0x02 },
-	{ 0x3215, 0x31 },
-	{ 0x3220, 0x01 },
 };
 
 #endif
