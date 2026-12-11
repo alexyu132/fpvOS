@@ -9,6 +9,10 @@ P1_AIR_CAMERA_FIRMWARE_SOURCE =
 P1_AIR_CAMERA_FIRMWARE_LICENSE = PROPRIETARY
 P1_AIR_CAMERA_FIRMWARE_REDISTRIBUTE = NO
 P1_AIR_CAMERA_FIRMWARE_DEPENDENCIES = p1-air-vendor host-squashfs
+# Tuning comes from the pinned 1.0.44 vendor root (SC231AI and NT99235
+# alike); upstream's 2.1.2 tuning switch (89aae35) is not taken, so the
+# SC231AI picture is unchanged.
+P1_AIR_CAMERA_FIRMWARE_TUNING_ROOT = $(P1_AIR_VENDOR_DIR)/stock/root.squashfs
 
 # Check extracted contents as well as the enclosing vendor release hash.
 define P1_AIR_CAMERA_FIRMWARE_BUILD_CMDS
