@@ -29,6 +29,10 @@ class Boot(unittest.TestCase):
         self.steps = [line.split(':', 3)[3] for line in text.splitlines()
                       if line.startswith('::sysinit:')]
 
+    def test_usb_before_dropbear_so_the_bind_address_exists(self):
+        self.assertLess(self.steps.index('/etc/init.d/S40ar9311-usb start'),
+                        self.steps.index('/etc/init.d/S50dropbear start'))
+
     def test_saved_bridge_mode_restored_after_settings_and_kestrel(self):
         # fpvos-usb's SAVED_MODE lives on /persist (S45) and bridge mode takes
         # the chip from Kestrel (S60): S61 after both, or bridge never comes back.
@@ -36,6 +40,15 @@ class Boot(unittest.TestCase):
         self.assertLess(self.steps.index('/etc/init.d/S45settings start'), restore)
         self.assertLess(self.steps.index('/etc/init.d/S60kestrel-air start'), restore)
 
+
+class SshBind(unittest.TestCase):
+    """SSH is bound to the USB link's address, not every interface
+    (run 56): the root password is a published default."""
+    def test_dropbear_bound_to_usb_address(self):
+        text = (BOARD/'source-rootfs-overlay/etc/default/dropbear').read_text()
+        self.assertIn('DROPBEAR_ARGS="-p 192.168.2.1:22"', text)
+        usb = (BOARD/'source-rootfs-overlay/etc/default/ar9311-usb').read_text()
+        self.assertIn('USB_ADDRESS=192.168.2.1/24', usb)
 
 class RecoveryShutdown(unittest.TestCase):
     """The embedded recovery (fpvos-recovery): its reboot ends the updater's

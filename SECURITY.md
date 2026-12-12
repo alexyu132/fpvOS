@@ -28,7 +28,21 @@ and some of its defaults are open on purpose:
   without a password: it is for people with the unit open on the bench.
 - **WiFi access point.** Off by default. When it is on, it uses WPA2 with the
   passphrase `12345678`, the same as stock. Change it in `/etc/fpvos/wifi-ap`
-  on the goggle if other people could be in range.
+  on the goggle if other people could be in range. Anyone who joins can open
+  the spectator page without a login: watch the live feed, play, download
+  and delete DVR recordings, and set the time zone. The page logs the
+  source address of viewers, time-zone changes and deletions.
+- **Air-unit debug port.** The air unit listens on UDP 4486 without
+  authentication (stock's debug commands: status, set encoder bitrate,
+  ask for pairing). On a P1 Air the only addressed interface is the USB
+  link; every handled command is logged with its source address.
+- **Firmware update.** The USB update service accepts unsigned `.fwu`
+  bundles from the connected computer, downgrades included. Whoever can
+  plug into the USB port can replace the firmware; that is the recovery
+  path, and it is why the stock bank and recovery images are kept.
+- **SSH host keys** on the AR9311 devices are generated at each boot (the
+  root filesystem is in RAM), so a changed-host-key warning after a reboot
+  is expected on the USB link.
 
 Reports about these defaults are still welcome if you can show a way to
 tighten them without making the goggle harder to develop on.

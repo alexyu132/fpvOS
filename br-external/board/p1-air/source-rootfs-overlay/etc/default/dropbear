@@ -1,0 +1,7 @@
+# SSH answers on the USB link only (run 56), as on the goggles: the root
+# password is the published default, so listening on every interface
+# would expose it on any other interface that ever gets an address.
+# S40ar9311-usb brings usb0 up with 192.168.2.1 before S50dropbear
+# starts; if the gadget failed, dropbear fails to bind - closed, not
+# open. Buildroot's S50dropbear adds -R (host keys) itself.
+DROPBEAR_ARGS="-p 192.168.2.1:22"
