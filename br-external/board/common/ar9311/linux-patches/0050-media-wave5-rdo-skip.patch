@@ -1,0 +1,98 @@
+From: fpvOS contributors
+Subject: [PATCH] media: wave5: RDO Skip control (sequence-init rdo_skip)
+
+A private boolean control, "RDO Skip" (V4L2_CID_CODEC_BASE | 0x1f02),
+for the sequence-init rdo_skip open-param bit: skipping
+rate-distortion optimisation in the encoder. Upstream defaults the
+bit on for this IP; the vendor runs it off (patch 0013), and off
+stays the default here, so an encoder nobody sets the control on is
+byte-for-byte today's. lambda_scaling_enable, upstream's other half
+of the pair, stays vendor 0: it scales lambda by a custom GOP, and
+this GOP is single-reference IPP, so bundling it would confound the
+A/B the control exists for.
+
+The bit lives in the sequence-init register image, so the control is
+-EBUSY once the instance has left VPU_INST_STATE_NONE (the
+ir_columns shape, patch 0028): userspace sets it before STREAMON
+and recreates the channel to change it. kestrel-air exposes it as
+VIDEO > RDO Skip (default OFF), only setting the control when ON.
+
+Measured: nothing yet - this is the gated experiment (run 61). The
+bench A/B (1080p60, 4 strips, complex scene, OFF-ON-OFF) reads the
+air log's strip encode line: submit->out mean/min a strip and coded
+KB a strip/picture. Kill criteria: mean saving under 0.3 ms a
+strip, visible quality loss at the same bitrate, or max-picture-KB
+growth tripping cuts. This section is where the result lands.
+
+--- a/drivers/media/platform/chips-media/wave5/wave5-vpu-enc.c
++++ b/drivers/media/platform/chips-media/wave5/wave5-vpu-enc.c
+@@ -1072,6 +1072,14 @@
+  */
+ #define V4L2_CID_WAVE5_SIDE_QP (V4L2_CID_CODEC_BASE | 0x1f01)
+ 
++/*
++ * fpvOS: skip rate-distortion optimisation (the sequence-init rdo_skip
++ * open-param bit). Upstream defaults it on for this IP; the vendor runs
++ * it off (patch 0013), and off stays the default here. A private
++ * control, read at sequence initialization only.
++ */
++#define V4L2_CID_WAVE5_RDO_SKIP (V4L2_CID_CODEC_BASE | 0x1f02)
++
+ /* The custom map for the picture inst encodes, as wave5_vpu_encode() hands it to the
+  * firmware. Process context (the control): it may allocate. */
+ static int wave5_side_map_fill(struct vpu_instance *inst, u32 side_qp)
+@@ -1138,6 +1146,12 @@
+ 			return -EBUSY;
+ 		inst->ir_columns = ctrl->val;
+ 		break;
++	case V4L2_CID_WAVE5_RDO_SKIP:
++		/* Read at sequence initialization, in the open parameters. */
++		if (inst->state != VPU_INST_STATE_NONE)
++			return -EBUSY;
++		inst->rdo_skip = ctrl->val;
++		break;
+ 	case V4L2_CID_WAVE5_SIDE_QP:
+ 		if (inst->std != W_HEVC_ENC && ctrl->val)
+ 			return -EINVAL;
+@@ -1595,9 +1609,11 @@
+ 	open_param->wave_param.nr_inter_weight_cb = 4;
+ 	open_param->wave_param.nr_inter_weight_cr = 4;
+ 	/* Vendor rdoSkip / lambdaScalingEnable, both 0 under its useRecommendEncParam 0. Skipping
+-	 * rate-distortion optimisation spends more bits for the same QP.
++	 * rate-distortion optimisation spends more bits for the same QP. rdo_skip is the
++	 * "RDO Skip" control's (default 0, the vendor value); lambda_scaling_enable stays
++	 * vendor 0 - it scales lambda by a custom GOP, and this GOP is single-reference IPP.
+ 	 */
+-	open_param->wave_param.rdo_skip = 0;
++	open_param->wave_param.rdo_skip = inst->rdo_skip;
+ 	open_param->wave_param.lambda_scaling_enable = 0;
+ 	/* Vendor tmvpEnable / maxNumMerge. Neither has a control, so both were left at the zero the
+ 	 * instance is allocated with; max_num_merge 0 is outside the 1..2 the field accepts.
+@@ -2210,6 +2226,17 @@
+ 		v4l2_ctrl_new_custom(v4l2_ctrl_hdl, &ir_columns, NULL);
+ 	}
+ 	{
++		static const struct v4l2_ctrl_config rdo_skip = {
++			.ops = &wave5_vpu_enc_ctrl_ops,
++			.id = V4L2_CID_WAVE5_RDO_SKIP,
++			.name = "RDO Skip",
++			.type = V4L2_CTRL_TYPE_BOOLEAN,
++			.min = 0, .max = 1, .step = 1, .def = 0,
++		};
++
++		v4l2_ctrl_new_custom(v4l2_ctrl_hdl, &rdo_skip, NULL);
++	}
++	{
+ 		static const struct v4l2_ctrl_config side_qp = {
+ 			.ops = &wave5_vpu_enc_ctrl_ops,
+ 			.id = V4L2_CID_WAVE5_SIDE_QP,
+--- a/drivers/media/platform/chips-media/wave5/wave5-vpuapi.h
++++ b/drivers/media/platform/chips-media/wave5/wave5-vpuapi.h
+@@ -838,6 +838,7 @@
+ 	u32 enc_rate_change_pending;
+ 	bool enc_force_idr; /* FORCE_KEY_FRAME seen; armed on the next start_encode */
+ 	bool ir_columns; /* intra refresh sweeps CTU columns, not rows */
++	bool rdo_skip; /* sequence-init rdo_skip open-param bit (default vendor 0) */
+ 	u32 side_qp; /* fpvOS: QP over the rest for the outer quarters, 0 none */
+ #define WAVE5_SIDE_AVG_QP 30 /* the centre's map QP, the map's ROI average */
+ /* fpvOS: ROI in the rate control (ENC_SEQ_RC_PARAM bit 13), so a picture's
