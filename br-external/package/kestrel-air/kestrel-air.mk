@@ -10,7 +10,7 @@
 # KESTREL_AIR_SITE another copy of the repository.
 KESTREL_AIR_SITE ?= https://github.com/alexyu132/kestrel-air.git
 KESTREL_AIR_SITE_METHOD = git
-KESTREL_AIR_VERSION ?= 2acf5df229eb7fa98468163673d74893765e4ba7
+KESTREL_AIR_VERSION ?= 5b17fdca2b455c6af8dcc15028681b9b74a950ae
 KESTREL_AIR_LICENSE = GPL-3.0 with an additional permission
 KESTREL_AIR_LICENSE_FILES = LICENSE LICENSE.exception
 KESTREL_AIR_DEPENDENCIES = ar-libre
