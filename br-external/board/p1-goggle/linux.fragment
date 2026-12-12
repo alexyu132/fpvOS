@@ -64,3 +64,14 @@ CONFIG_NEW_LEDS=y
 CONFIG_LEDS_CLASS=y
 CONFIG_LEDS_CLASS_MULTICOLOR=y
 CONFIG_LEDS_P1_VRX=y
+
+# The battery-backed DS1307 on I2C0 (run 57): the DTS has always named
+# it and said the kernel sets the system clock from it at boot, but this
+# fragment never enabled the driver - only p1-gnd's did, so this image
+# booted with no battery clock and recording names dated from whenever
+# the SoC clock started. Same lines as p1-gnd.
+CONFIG_RTC_CLASS=y
+CONFIG_RTC_HCTOSYS=y
+CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
+CONFIG_RTC_INTF_DEV=y
+CONFIG_RTC_DRV_DS1307=y

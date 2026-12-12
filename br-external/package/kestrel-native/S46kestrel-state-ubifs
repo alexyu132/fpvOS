@@ -69,7 +69,9 @@ persist() {
     if ! mounted "$root"; then
         [ ! -L "$root" ] || return 1
         mkdir -p "$root"
-        mount -t ubifs -o rw,nodev,nosuid,noexec "$node" "$root" || return 1
+        # noatime (run 57): nothing reads access times in the state volume;
+        # relatime still wrote them to NAND on reads after a write.
+        mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "$node" "$root" || return 1
     fi
     awk -v d="$node" -v p="$root" '$1 == d && $2 == p && $3 == "ubifs" && $4 ~ /(^|,)rw(,|$)/ { ok=1 } END { exit !ok }' /proc/mounts || return 1
     for d in "$root/fpvos" "$dir"; do

@@ -28,5 +28,18 @@ class Shutdown(unittest.TestCase):
         self.assertEqual(shutdown[-1], '/bin/umount -a -r')
 
 
+class BatteryClock(unittest.TestCase):
+    # Run 57: the DTS names a DS1307 and says the kernel sets the clock
+    # from it; the fragment must actually enable that (p1-gnd's lines).
+    def test_rtc_driver_and_hctosys_enabled(self):
+        text = (BOARD/'linux.fragment').read_text()
+        for line in ('CONFIG_RTC_CLASS=y', 'CONFIG_RTC_HCTOSYS=y',
+                     'CONFIG_RTC_HCTOSYS_DEVICE="rtc0"',
+                     'CONFIG_RTC_INTF_DEV=y', 'CONFIG_RTC_DRV_DS1307=y'):
+            self.assertIn(line, text)
+        self.assertIn('dallas,ds1307',
+                      (BOARD/'dts/betafpv-p1-goggle.dts').read_text())
+
+
 if __name__ == '__main__':
     unittest.main()

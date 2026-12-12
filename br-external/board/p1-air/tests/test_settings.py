@@ -63,7 +63,7 @@ fi
         self.put('persist/lowdelay/vendor.json', '{"keep":1}')
         r, calls = self.run_start()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('rw,nodev,nosuid,noexec', calls)
+        self.assertIn('rw,noatime,nodev,nosuid,noexec', calls)
         self.assertIn('mount --bind ', calls)
         self.assertEqual((self.root/'persist/lowdelay/vendor.json').read_text(), '{"keep":1}\n')
         self.assertEqual((self.root/'persist/fpvos/kestrel-air').stat().st_mode & 0o777, 0o700)

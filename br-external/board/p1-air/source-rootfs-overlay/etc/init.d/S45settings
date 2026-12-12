@@ -60,7 +60,8 @@ start)
         expected "$root" || fail 'unexpected existing data mount'
     else
         mkdir -p "$root"
-        mount -t ubifs -o rw,nodev,nosuid,noexec "/dev/$vol" "$root" || fail 'UBIFS mount failed'
+        # noatime (run 57): nothing reads access times here (see S46kestrel-state).
+        mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "/dev/$vol" "$root" || fail 'UBIFS mount failed'
         expected "$root" || fail 'data mount is not writable UBIFS'
     fi
     for dir in "$root/fpvos" "$root/fpvos/kestrel-air"; do
