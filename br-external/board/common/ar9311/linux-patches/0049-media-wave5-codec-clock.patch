@@ -24,7 +24,7 @@ Userspace owns the fail-safe (temperature watch and revert).
 ---
 --- a/drivers/media/platform/chips-media/wave5/wave5-vpu.c
 +++ b/drivers/media/platform/chips-media/wave5/wave5-vpu.c
-@@ -35,6 +35,73 @@
+@@ -35,6 +35,82 @@
  static int vpu_poll_interval = 5;
  module_param(vpu_poll_interval, int, 0644);
  
@@ -76,6 +76,15 @@ Userspace owns the fail-safe (temperature watch and revert).
 +		return ret;
 +	if (mhz && !wave5_codec_clock_value(mhz))
 +		return -EINVAL;
++	/* Run 33 gate: raised rates crashed a board (rate/end unknown);
++	 * live mux RMW at up to 2x vendor signoff, no gate/voltage
++	 * sequencing. Refuse >300 until sequencing is bench-proven.
++	 * Old/new/readback still logged on every accepted write. */
++	if (mhz > 300) {
++		pr_warn("wave5: codec clock %d MHz refused, raised rates disabled (register %#x unchanged)\n",
++			mhz, wave5_codec_clock ? readl(wave5_codec_clock) : 0);
++		return -EINVAL;
++	}
 +	codec_clock_mhz = mhz;
 +	wave5_codec_clock_apply();
 +	return 0;
@@ -98,7 +107,7 @@ Userspace owns the fail-safe (temperature watch and revert).
  int wave5_vpu_wait_interrupt(struct vpu_instance *inst, unsigned int timeout)
  {
  	int ret;
-@@ -283,8 +350,11 @@
+@@ -283,8 +359,11 @@
  	if (IS_ERR(clock))
  		return PTR_ERR(clock);
  
