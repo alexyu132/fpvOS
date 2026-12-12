@@ -7,4 +7,4 @@
 # pinned Docker environment 620c142a636c) - see output/kestrel-runtime/*.pins.
 # A pinned Docker rebuild is still needed for a byte-identical release image.
 ascent    e23e3415c05822e79d3c9e4f1c13cab06e8e1e1fe3ea5c9d8263f1e0065ca856  1ed166de0fd340235da443ba9f617dc631151f3a  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
-p1goggle  a030c5b9ec00f703936deebbff0efdde7600e789eb7a3a98ef700a9c59fdc4bd  c56a0b815f26aedc3f894df633a8c58a18ec884d  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
+p1goggle  a480e340d88e9f4ea829a80e496da1ead7f2230f050f33e70461541367971f1b  4836f1bad1facdf489292446fc2fb152209c733f  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
