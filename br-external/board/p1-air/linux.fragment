@@ -24,6 +24,12 @@ CONFIG_VIDEO_WAVE_VPU=m
 # CONFIG_DRM is not set
 CONFIG_VIDEO_ARTOSYN_CAPTURE_SUPPORT=y
 
+# TEMPORARY HTS poke (run 62): /dev/i2c-0 must exist for the
+# SC231AI line-blanking bench poke (kestrel-air VIDEO > HTS Poke);
+# the common defconfig has i2c-dev as =m and nothing loads it.
+# Built-in, as p1-gnd already has it. Remove with the poke.
+CONFIG_I2C_CHARDEV=y
+
 # Board controls use standard Linux classes; the SoC GPIO driver has no IRQs yet.
 CONFIG_INPUT=y
 CONFIG_INPUT_EVDEV=y
