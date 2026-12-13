@@ -24,7 +24,7 @@ Userspace owns the fail-safe (temperature watch and revert).
 ---
 --- a/drivers/media/platform/chips-media/wave5/wave5-vpu.c
 +++ b/drivers/media/platform/chips-media/wave5/wave5-vpu.c
-@@ -35,6 +35,81 @@
+@@ -35,6 +35,86 @@
  static int vpu_poll_interval = 5;
  module_param(vpu_poll_interval, int, 0644);
  
@@ -41,6 +41,7 @@ Userspace owns the fail-safe (temperature watch and revert).
 + * cycling; we mirror that, preserving the gate and JPEG half. */
 +static void __iomem *wave5_codec_clock;
 +static int codec_clock_mhz;
++static u32 wave5_codec_bootloader;
 +
 +static u32 wave5_codec_clock_value(int mhz)
 +{
@@ -57,10 +58,15 @@ Userspace owns the fail-safe (temperature watch and revert).
 +{
 +	u32 old, new;
 +
-+	if (!wave5_codec_clock || !codec_clock_mhz)
++	if (!wave5_codec_clock)
 +		return;
 +	old = readl(wave5_codec_clock);
-+	new = (old & ~0x077f) | wave5_codec_clock_value(codec_clock_mhz) |
++	/* Run 89: 0 restores the bootloader sel/div captured at
++	 * probe, so DEFAULT after a raised cell is real, not a
++	 * retained raised register. */
++	new = (old & ~0x077f) |
++	      (codec_clock_mhz ? wave5_codec_clock_value(codec_clock_mhz)
++			       : wave5_codec_bootloader) |
 +	      BIT(12);
 +	writel(new, wave5_codec_clock);
 +	pr_info("wave5: codec clock %d MHz, register %#x -> %#x (readback %#x)\n",
@@ -76,14 +82,13 @@ Userspace owns the fail-safe (temperature watch and revert).
 +		return ret;
 +	if (mhz && !wave5_codec_clock_value(mhz))
 +		return -EINVAL;
-+	/* Run 33: 600 MHz gated out (device noise then black picture
-+	 * until changed back + restart); 500 MHz works. Refuse >500.
-+	 * Old/new/readback still logged on every accepted write. */
-+	if (mhz > 500) {
-+		pr_warn("wave5: codec clock %d MHz refused, 600 MHz gated out (register %#x unchanged)\n",
-+			mhz, wave5_codec_clock ? readl(wave5_codec_clock) : 0);
-+		return -EINVAL;
-+	}
++	/* Run 33: coupled 600 MHz gave noise then black picture.
++	 * Run 89: goggle-side 600 bench unlocked (better cooling
++	 * there); air userspace still refuses 600 always. Kernel
++	 * accepts 600 loud for the goggle bench cell only. */
++	if (mhz == 600)
++		pr_warn("wave5: codec clock 600 MHz BENCH, twice vendor signoff (register %#x)\n",
++			wave5_codec_clock ? readl(wave5_codec_clock) : 0);
 +	codec_clock_mhz = mhz;
 +	wave5_codec_clock_apply();
 +	return 0;
@@ -106,7 +111,7 @@ Userspace owns the fail-safe (temperature watch and revert).
  int wave5_vpu_wait_interrupt(struct vpu_instance *inst, unsigned int timeout)
  {
  	int ret;
-@@ -283,8 +358,11 @@
+@@ -283,8 +363,12 @@
  	if (IS_ERR(clock))
  		return PTR_ERR(clock);
  
@@ -114,6 +119,7 @@ Userspace owns the fail-safe (temperature watch and revert).
 +	/* Enable the existing codec clock source; a codec_clock_mhz
 +	 * written before probe is applied here, else mux/rate untouched. */
 +	wave5_codec_clock = clock;
++	wave5_codec_bootloader = readl(clock) & 0x077f;
  	writel(readl(clock) | BIT(12), clock);
 +	wave5_codec_clock_apply();
  	writel((readl(crg + 0x008) & 0xffffe000) | BIT(13), crg + 0x008);
