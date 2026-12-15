@@ -6,5 +6,5 @@
 # NOTE: these sums are CROSS-BUILT-HOST (host cross toolchain, not the
 # pinned Docker environment 620c142a636c) - see output/kestrel-runtime/*.pins.
 # A pinned Docker rebuild is still needed for a byte-identical release image.
-ascent    59120489273d8e850539cac964d57ca2f2013a1989c92b38d983612b6a3cf73d  c627a2e59d62036d48ac9913b743a8f1367c989e  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
-p1goggle  5bed56e177e858d92e003453cb823ca6cc82c1a807e3b26ca3753e1d000b38b9  c627a2e59d62036d48ac9913b743a8f1367c989e  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
+ascent    58e2572a8d519c231dcaecc89a3d091be3ae68d3b05b14eea538761562521160  38f1ea447b242879adff45850bab355eca33f5d1  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
+p1goggle  347ac05734e8486468d2e0953ced1047f633746ceed8021c90680b8c72973edf  38f1ea447b242879adff45850bab355eca33f5d1  7e24cfb52a3f555f105ffc02f1eeb9c6ff196e46
