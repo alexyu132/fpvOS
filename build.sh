@@ -15,6 +15,13 @@
 #   ./build.sh p1-air [config|all] # P1 stock-runtime development bundle
 #
 #   ./build.sh p1-air-source [config|all|recovery] # experimental source kernel, RAM rootfs; recovery = slim HID-upload kernel
+#   ./build.sh pin-check    # host-only: verify the kestrel-gnd / kestrel-air /
+#                           # ar_libre pins are single-sourced and consistent
+#                           # (no build, no submodule fetch)
+#
+# Delivered profiles are p1-gnd (ground) and p1-air-source (air); every
+# other board here is quarantined, not deleted - see QUARANTINE.md. The
+# default (no argument) build is the quarantined VRX Pro, not a delivery.
 #
 # Prerequisites:
 #   - the Buildroot submodule is checked out (git clone --recurse-submodules,
@@ -25,6 +32,121 @@ set -e
 ROOT=$(cd "$(dirname "$0")" && pwd)
 BR="$ROOT/buildroot"
 EXT="$ROOT/br-external"
+
+# --- Pin single-source + env-mislabel guard (round15 L12) -------------------
+# Each version is stated once, in its package .mk: KESTREL_PIN
+# (package/kestrel/kestrel.mk), KESTREL_AIR_PIN
+# (package/kestrel-air/kestrel-air.mk), AR_LIBRE_VERSION
+# (package/ar-libre/ar-libre.mk). runtime.hash restates the gnd/ar_libre
+# pins per runtime board as a record of what each runtime was built
+# from. Everything that reads a pin either derives it from that one
+# statement (the scrapes below, scripts/native-runtime.sh,
+# scripts/release.sh) or hard-fails on mismatch (check_pins here,
+# kestrel-native.mk, kestrel-air.mk). An environment override that would
+# change what a delivered image contains - or silently change nothing
+# while looking like it did - fails loud before any build starts.
+# This block runs before the Buildroot submodule fetch so the guard and
+# `pin-check` are host-only and cheap.
+pin_die() { echo "build.sh: pin guard: $*" >&2; exit 1; }
+
+# mk_pin FILE VAR: the value of the file's single `VAR = value` (or
+# `VAR ?= value`) statement. Zero or multiple statements, or a value
+# that is not one token, is a hard failure - a scrape must never guess.
+mk_pin() {
+    local file=$1 var=$2 out
+    out=$(awk -v v="$var" '
+        $1 == v && ($2 == "=" || $2 == "?=") { n++; val = $3; extra = NF }
+        END { printf "%d %d %s", n + 0, extra + 0, val }' "$file") ||
+        pin_die "cannot read $file"
+    set -- $out
+    [ "$1" = 1 ] || pin_die "$var stated $1 times in $file, want exactly once (single source)"
+    [ "$2" = 3 ] || pin_die "$var in $file is not a single-token value"
+    [ -n "${3:-}" ] || pin_die "$var in $file is empty"
+    echo "$3"
+}
+
+# check_pins: tree-internal consistency. Prints the pins on success.
+check_pins() {
+    local gnd air ar board line sha col_gnd col_ar n
+    gnd=$(mk_pin "$EXT/package/kestrel/kestrel.mk" KESTREL_PIN)
+    air=$(mk_pin "$EXT/package/kestrel-air/kestrel-air.mk" KESTREL_AIR_PIN)
+    ar=$(mk_pin "$EXT/package/ar-libre/ar-libre.mk" AR_LIBRE_VERSION)
+    case "$air" in *[!0-9a-f]*|'')
+        pin_die "KESTREL_AIR_PIN '$air' is not a commit sha" ;; esac
+    [ ${#air} = 40 ] || pin_die "KESTREL_AIR_PIN '$air' is not a 40-char commit sha"
+    for board in ascent p1goggle; do
+        n=$(awk -v b="$board" '$1 == b { n++ } END { print n + 0 }' \
+            "$EXT/package/kestrel-native/runtime.hash")
+        [ "$n" = 1 ] || pin_die "runtime.hash has $n '$board' lines, want exactly one"
+        line=$(awk -v b="$board" '$1 == b' "$EXT/package/kestrel-native/runtime.hash")
+        set -- $line
+        [ $# = 4 ] || pin_die "runtime.hash '$board' line has $# fields, want 4 (board sha256 kestrel-gnd ar_libre)"
+        sha=$2 col_gnd=$3 col_ar=$4
+        case "$sha" in *[!0-9a-f]*|'')
+            pin_die "runtime.hash '$board' sha256 '$sha' is not hex" ;; esac
+        [ ${#sha} = 64 ] || pin_die "runtime.hash '$board' sha256 is not 64 chars"
+        [ "$col_gnd" = "$gnd" ] || pin_die \
+            "runtime.hash '$board' was built from kestrel-gnd $col_gnd, KESTREL_PIN is $gnd: rebuild the runtimes (scripts/native-runtime.sh) and update runtime.hash - do not edit the pin column alone"
+        [ "$col_ar" = "$ar" ] || pin_die \
+            "runtime.hash '$board' was built from ar_libre $col_ar, AR_LIBRE_VERSION is $ar: rebuild the runtimes and update runtime.hash"
+    done
+    echo "kestrel-gnd  $gnd (KESTREL_PIN, br-external/package/kestrel/kestrel.mk)"
+    echo "kestrel-air  $air (KESTREL_AIR_PIN, br-external/package/kestrel-air/kestrel-air.mk)"
+    echo "ar_libre     $ar (AR_LIBRE_VERSION, br-external/package/ar-libre/ar-libre.mk)"
+    echo "runtime.hash ascent+p1goggle records match the pins"
+}
+
+# delivery_env_guard PROFILE: reject environment overrides that would
+# mislabel a delivered image (p1-gnd ground, p1-air-source air).
+delivery_env_guard() {
+    local gnd air ar v
+    gnd=$(mk_pin "$EXT/package/kestrel/kestrel.mk" KESTREL_PIN)
+    air=$(mk_pin "$EXT/package/kestrel-air/kestrel-air.mk" KESTREL_AIR_PIN)
+    ar=$(mk_pin "$EXT/package/ar-libre/ar-libre.mk" AR_LIBRE_VERSION)
+    # Pin variables in the environment are silently ignored by the
+    # makefiles' `=` assignments; naming a different value there means
+    # the builder believes they moved a pin they did not move.
+    [ -z "${KESTREL_PIN:-}" ] || [ "$KESTREL_PIN" = "$gnd" ] || pin_die \
+        "KESTREL_PIN=$KESTREL_PIN in the environment is ignored by kestrel.mk (pin is $gnd); edit KESTREL_PIN in the tree and rebuild the runtimes"
+    [ -z "${KESTREL_AIR_PIN:-}" ] || [ "$KESTREL_AIR_PIN" = "$air" ] || pin_die \
+        "KESTREL_AIR_PIN=$KESTREL_AIR_PIN in the environment is ignored by kestrel-air.mk (pin is $air); edit KESTREL_AIR_PIN in the tree"
+    case "$1" in
+      p1-gnd)
+        # The delivered ground image carries the kestrel-native runtime,
+        # not the kestrel package: these overrides change nothing in it
+        # while looking like they select a kestrel-gnd revision.
+        for v in KESTREL_VERSION KESTREL_BRANCH KESTREL_OVERRIDE_SRCDIR; do
+            eval "[ -z \"\${$v:-}\" ]" || pin_die \
+                "$v is set, but p1-gnd carries the pinned kestrel-native runtime (kestrel-gnd $gnd), not the kestrel package: $v would silently change nothing. Move KESTREL_PIN and rebuild the runtimes, or unset $v"
+        done
+        [ -z "${AR_LIBRE_VERSION:-}" ] || [ "$AR_LIBRE_VERSION" = "$ar" ] || pin_die \
+            "AR_LIBRE_VERSION=$AR_LIBRE_VERSION != pinned $ar: the p1goggle runtime was built from the pin and kestrel-native would refuse it; move the pin and rebuild the runtimes"
+        if [ -n "${KESTREL_NATIVE_IMAGE:-}" ] || [ -n "${KESTREL_NATIVE_SHA256+x}" ]; then
+            [ "${FPVOS_ALLOW_UNPINNED_RUNTIME:-}" = 1 ] || pin_die \
+                "KESTREL_NATIVE_IMAGE/KESTREL_NATIVE_SHA256 would put an unpinned kestrel-gnd runtime in the delivered p1-gnd image (its revision is not recorded in the image version): set FPVOS_ALLOW_UNPINNED_RUNTIME=1 to do this deliberately, or unset them for the pinned runtime"
+            echo "build.sh: WARNING: unpinned kestrel-native runtime in p1-gnd image (FPVOS_ALLOW_UNPINNED_RUNTIME=1); image does not record its kestrel-gnd revision" >&2
+        fi
+        ;;
+      p1-air-source)
+        # kestrel-air.mk hard-fails on this too; fail here first, before
+        # the submodule fetch and any build work.
+        [ -z "${KESTREL_AIR_VERSION:-}" ] || [ "$KESTREL_AIR_VERSION" = "$air" ] || pin_die \
+            "KESTREL_AIR_VERSION=$KESTREL_AIR_VERSION != KESTREL_AIR_PIN $air: the image version text is pin-derived, so this would mislabel the image; move KESTREL_AIR_PIN in the tree instead"
+        ;;
+    esac
+}
+
+if [ "${1:-}" = pin-check ]; then
+    check_pins
+    delivery_env_guard p1-gnd
+    delivery_env_guard p1-air-source
+    echo "pin-check: OK"
+    exit 0
+fi
+case "${1:-}:${2:-all}" in
+  p1-gnd:all)        check_pins > /dev/null; delivery_env_guard p1-gnd ;;
+  p1-air-source:all) check_pins > /dev/null; delivery_env_guard p1-air-source ;;
+esac
 
 # The Buildroot submodule is pinned to the version in br-external/BUILDROOT_VERSION.
 if [ ! -f "$BR/Makefile" ]; then
@@ -57,8 +179,12 @@ need_stock_gnd_config() {
 # The AR9311 receivers' kestrel-gnd runtime (kestrel-native): the pinned one
 # (br-external/package/kestrel-native/runtime.hash) in output/kestrel-runtime/,
 # built with scripts/native-runtime.sh when it is not there yet - which needs
-# Docker. A KESTREL_NATIVE_IMAGE of your own is used as it is.
+# Docker. A KESTREL_NATIVE_IMAGE of your own is used as it is (for the
+# delivered p1-gnd profile, delivery_env_guard above requires
+# FPVOS_ALLOW_UNPINNED_RUNTIME=1 first; quarantined boards keep the
+# documented own-runtime path).
 need_native_runtime() {
+    check_pins > /dev/null
     [ -z "${KESTREL_NATIVE_IMAGE:-}" ] || return 0
     local board=$1 image=$ROOT/output/kestrel-runtime/runtime-$1.squashfs pin
     pin=$(awk -v b="$board" '$1 == b { print $2 }' "$EXT/package/kestrel-native/runtime.hash")
@@ -118,7 +244,7 @@ case "${1:-all}" in
               # 703731e). If the synced pin is not the current
               # pin, dirclean before building, and verify the
               # installed version file after.
-              air_pin=$(awk '$1 == "KESTREL_AIR_PIN" { print $3 }' "$EXT/package/kestrel-air/kestrel-air.mk")
+              air_pin=$(mk_pin "$EXT/package/kestrel-air/kestrel-air.mk" KESTREL_AIR_PIN)
               air_synced=$(cat "$P1_AIR_SOURCE_OUT/build/kestrel-air-custom/.kestrel-air-synced-pin" 2>/dev/null || echo none)
               if [ "$air_synced" != "$air_pin" ]; then
                   echo "kestrel-air synced pin $air_synced != pin $air_pin: dirclean" >&2
@@ -212,5 +338,5 @@ case "${1:-all}" in
     make -C "$BR" BR2_EXTERNAL="$EXT" O="$ASCENT_VRX_PRO_OUT"
     make -C "$ASCENT_VRX_PRO_OUT" fpvos-bootchain-rebuild
     "$ROOT/boot/mk-sd-image.sh" ;;
-  *) echo "usage: $0 {[ascent-vrx-pro] {all|config|kestrel|image}|air [config|kernel|all]|ascent-vrx [config|kernel|all]|p1-goggle [config|kernel|all]|p1-gnd [config|kernel|all|recovery]|p1-air [config|all]|p1-air-source [config|all|recovery]}" >&2; exit 1 ;;
+  *) echo "usage: $0 {[ascent-vrx-pro] {all|config|kestrel|image}|air [config|kernel|all]|ascent-vrx [config|kernel|all]|p1-goggle [config|kernel|all]|p1-gnd [config|kernel|all|recovery]|p1-air [config|all]|p1-air-source [config|all|recovery]|pin-check}" >&2; exit 1 ;;
 esac

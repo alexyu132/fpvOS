@@ -16,6 +16,23 @@ KESTREL_AIR_SITE_METHOD = git
 # new pin without anything noticing.
 KESTREL_AIR_PIN = 48ed497c7c0d8158495801a95b73fa7938e9662b
 KESTREL_AIR_VERSION ?= $(KESTREL_AIR_PIN)
+# Single source + env-mislabel guard (round15 L12): the pin above is the
+# only statement of the kestrel-air version. Everything else derives from
+# it (KESTREL_AIR_VERSION_TEXT below, build.sh's post-build version-file
+# check) or hard-fails on mismatch. An environment/command-line
+# KESTREL_AIR_VERSION naming anything else would download that revision
+# while the image still stamps the pin (KA_VERSION and kestrel-air.version
+# are pin-derived) - commanded != running at build level - so it is a
+# hard error, not a silent override. To build another revision, move
+# KESTREL_AIR_PIN (and the .hash beside this file) in the tree.
+# KESTREL_AIR_OVERRIDE_SRCDIR is the one sanctioned local path and is
+# already guarded below: HEAD must equal the pin and the tree be clean.
+ifeq ($(origin KESTREL_AIR_PIN),command line)
+$(error kestrel-air: KESTREL_AIR_PIN on the make command line would diverge from the pin stated in kestrel-air.mk; edit the pin in the tree instead)
+endif
+ifneq ($(KESTREL_AIR_VERSION),$(KESTREL_AIR_PIN))
+$(error kestrel-air: KESTREL_AIR_VERSION '$(KESTREL_AIR_VERSION)' != KESTREL_AIR_PIN '$(KESTREL_AIR_PIN)'; the image version text is pin-derived, so building another revision under it would mislabel the image - move KESTREL_AIR_PIN in kestrel-air.mk instead)
+endif
 KESTREL_AIR_LICENSE = GPL-3.0 with an additional permission
 KESTREL_AIR_LICENSE_FILES = LICENSE LICENSE.exception
 KESTREL_AIR_DEPENDENCIES = ar-libre

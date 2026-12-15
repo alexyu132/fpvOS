@@ -36,7 +36,13 @@ BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
 BR2_PACKAGE_AR9311_CAMERA=y
 BR2_PACKAGE_AR9311_CAPTURE=y
 BR2_PACKAGE_AR9311_CAMERA_CONTROL=y
-BR2_PACKAGE_AR9311_MEDIA_TEST=y
+# ar9311-media-test is deliberately not selected here (round15 L12):
+# test tools do not belong in the delivered air image. It still arrives
+# via ar9311-camera-control's Config.in select, and its
+# ar9311-camera-test is what ar9311-camera-record runs - dropping the
+# tools from the image needs that select removed and the record script
+# dealt with; see QUARANTINE.md. Until then this line's absence is the
+# statement of intent, not yet an image change.
 BR2_PACKAGE_P1_AIR_CAMERA_FIRMWARE=y
 BR2_PACKAGE_AR9311_MMC=y
 BR2_TARGET_ROOTFS_CPIO=y

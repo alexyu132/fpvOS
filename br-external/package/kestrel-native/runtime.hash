@@ -3,6 +3,15 @@
 # board, sha256, kestrel-gnd (KESTREL_PIN), ar_libre (AR_LIBRE_VERSION).
 # kestrel-native refuses any other file, and a line whose pins are not the
 # tree's. After moving either pin, rebuild both and put their sums here.
+# Guard (round15 L12): the kestrel-gnd column is a record, not a second
+# pin - KESTREL_PIN in ../kestrel/kestrel.mk is the single source, and
+# AR_LIBRE_VERSION in ../ar-libre/ar-libre.mk likewise. build.sh
+# (pin-check, and need_native_runtime before any build) and
+# kestrel-native.mk both hard-fail when a line here disagrees with those
+# pins, when a board line is missing or duplicated, or when a sum is not
+# a sha256. Do not edit the pin columns to match a moved pin without
+# rebuilding the runtimes: the sha256 would then label a runtime built
+# from the old revision with the new pin.
 # NOTE: these sums are CROSS-BUILT-HOST (host cross toolchain, not the
 # pinned Docker environment 620c142a636c) - see output/kestrel-runtime/*.pins.
 # A pinned Docker rebuild is still needed for a byte-identical release image.
