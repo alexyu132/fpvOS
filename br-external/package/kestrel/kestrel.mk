@@ -47,7 +47,7 @@ KESTREL_LICENSE_FILES = LICENSE
 # scripts/release.sh scrape this line. A command-line KESTREL_PIN would
 # silently diverge from all of those, so it is a hard error: move the
 # pin in the tree (and rebuild the runtimes) instead.
-KESTREL_PIN = f8fcd3b2e8cddb3e75c92295177f686d48853380
+KESTREL_PIN = 2125c7c5483e2a8a0e42ad077f15ae930d082ffd
 ifeq ($(origin KESTREL_PIN),command line)
 $(error kestrel: KESTREL_PIN on the make command line would diverge from the pin stated in kestrel.mk; edit the pin in the tree instead)
 endif
