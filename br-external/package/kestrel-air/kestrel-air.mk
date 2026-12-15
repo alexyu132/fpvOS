@@ -10,7 +10,12 @@
 # KESTREL_AIR_SITE another copy of the repository.
 KESTREL_AIR_SITE ?= https://github.com/alexyu132/kestrel-air.git
 KESTREL_AIR_SITE_METHOD = git
-KESTREL_AIR_VERSION ?= 703731e07848254818bf9c4300dbed0509195751
+# The pin lives in its own variable: Buildroot clobbers
+# KESTREL_AIR_VERSION to "custom" for override-srcdir builds,
+# which is exactly how run97 shipped a stale commit under a
+# new pin without anything noticing.
+KESTREL_AIR_PIN = b2031d60ac222abaa20825663748716c618e5bac
+KESTREL_AIR_VERSION ?= $(KESTREL_AIR_PIN)
 KESTREL_AIR_LICENSE = GPL-3.0 with an additional permission
 KESTREL_AIR_LICENSE_FILES = LICENSE LICENSE.exception
 KESTREL_AIR_DEPENDENCIES = ar-libre
@@ -40,7 +45,34 @@ KESTREL_AIR_MAKE_OPTS = \
 	ARLIBRE=$(STAGING_DIR)/usr/share/ar-libre \
 	KA_VERSION=$(KESTREL_AIR_VERSION_TEXT)
 
-KESTREL_AIR_VERSION_TEXT = $(if $(KESTREL_AIR_OVERRIDE_SRCDIR),$(shell git -C $(KESTREL_AIR_OVERRIDE_SRCDIR) describe --always --dirty 2>/dev/null),$(shell echo $(KESTREL_AIR_VERSION) | cut -c1-8))
+# Run99 air image truth: the version text is always the pin,
+# never a describe of whatever checkout happens to be there.
+# An override checkout must be exactly the pinned commit,
+# clean, or the build stops loud - run97 shipped b9b82d6
+# under a 703731e pin because override stamps key on "custom"
+# and never noticed HEAD move.
+KESTREL_AIR_VERSION_TEXT = $(shell echo $(KESTREL_AIR_PIN) | cut -c1-8)
+ifneq ($(KESTREL_AIR_OVERRIDE_SRCDIR),)
+KESTREL_AIR_OVERRIDE_HEAD := $(shell git -C $(KESTREL_AIR_OVERRIDE_SRCDIR) rev-parse HEAD 2>/dev/null)
+KESTREL_AIR_OVERRIDE_DIRTY := $(shell git -C $(KESTREL_AIR_OVERRIDE_SRCDIR) status --porcelain 2>/dev/null)
+ifneq ($(KESTREL_AIR_OVERRIDE_HEAD),$(KESTREL_AIR_PIN))
+$(error kestrel-air override HEAD $(KESTREL_AIR_OVERRIDE_HEAD) != pin $(KESTREL_AIR_PIN); checkout the pin or update KESTREL_AIR_PIN)
+endif
+ifneq ($(KESTREL_AIR_OVERRIDE_DIRTY),)
+$(error kestrel-air override tree is dirty; commit or clean before building the pinned image)
+endif
+endif
+# Stamp truth: rsync records the pin it synced; a build dir
+# synced from another commit (or before this check existed)
+# fails loud at build time instead of shipping stale objects.
+define KESTREL_AIR_RECORD_SYNCED_PIN
+	echo "$(KESTREL_AIR_PIN)" > $(@D)/.kestrel-air-synced-pin
+endef
+KESTREL_AIR_POST_RSYNC_HOOKS += KESTREL_AIR_RECORD_SYNCED_PIN
+define KESTREL_AIR_VERIFY_SYNCED_PIN
+	@test "$$(cat $(@D)/.kestrel-air-synced-pin 2>/dev/null)" = "$(KESTREL_AIR_PIN)" || { echo "kestrel-air build dir synced from '$$(cat $(@D)/.kestrel-air-synced-pin 2>/dev/null)', pin is $(KESTREL_AIR_PIN): run make kestrel-air-dirclean and rebuild" >&2; exit 1; }
+endef
+KESTREL_AIR_PRE_BUILD_HOOKS += KESTREL_AIR_VERIFY_SYNCED_PIN
 
 define KESTREL_AIR_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) $(KESTREL_AIR_MAKE_OPTS)

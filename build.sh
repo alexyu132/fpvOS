@@ -112,7 +112,25 @@ case "${1:-all}" in
     case "${2:-all}" in
       config) make -C "$BR" BR2_EXTERNAL="$EXT" O="$P1_AIR_SOURCE_OUT" p1air_source_defconfig ;;
       all)    make -C "$BR" BR2_EXTERNAL="$EXT" O="$P1_AIR_SOURCE_OUT" p1air_source_defconfig
-              make -C "$P1_AIR_SOURCE_OUT" ;;
+              # Run99 air image truth: override stamps key on
+              # "custom", so a stale build dir ships the previous
+              # commit under a new pin (run97: b9b82d6 under
+              # 703731e). If the synced pin is not the current
+              # pin, dirclean before building, and verify the
+              # installed version file after.
+              air_pin=$(awk '$1 == "KESTREL_AIR_PIN" { print $3 }' "$EXT/package/kestrel-air/kestrel-air.mk")
+              air_synced=$(cat "$P1_AIR_SOURCE_OUT/build/kestrel-air-custom/.kestrel-air-synced-pin" 2>/dev/null || echo none)
+              if [ "$air_synced" != "$air_pin" ]; then
+                  echo "kestrel-air synced pin $air_synced != pin $air_pin: dirclean" >&2
+                  make -C "$P1_AIR_SOURCE_OUT" kestrel-air-dirclean
+              fi
+              make -C "$P1_AIR_SOURCE_OUT"
+              air_version=$(cat "$P1_AIR_SOURCE_OUT/target/usrdata/fpv/air/kestrel-air.version" 2>/dev/null || echo missing)
+              air_pin8=$(echo "$air_pin" | cut -c1-8)
+              [ "$air_version" = "$air_pin8" ] || {
+                  echo "kestrel-air version file $air_version != pin $air_pin8: image does not contain the pinned commit" >&2
+                  exit 1; }
+              echo "kestrel-air image contains pinned commit $air_pin" ;;
       # The slim upload recovery kernel the HID loader boots
       # (images/kernel-recovery.img), from a copy of the source build's kernel.
       recovery) "$EXT/board/p1-air/recovery-kernel.sh" "$P1_AIR_SOURCE_OUT" ;;
