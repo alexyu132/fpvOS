@@ -2,7 +2,9 @@ config BR2_PACKAGE_AR9311_CAMERA_CONTROL
 	bool "AR9311 camera controls (SC231AI)"
 	depends on BR2_PACKAGE_AR9311_CAPTURE
 	depends on BR2_PACKAGE_AR9311_CAMERA
-	select BR2_PACKAGE_AR9311_MEDIA_TEST
+	# media-test tools deliberately not selected (run103): bench
+	# binaries out of delivered air image; ar9311-camera-record
+	# needs ar9311-camera-test and is a bench script, not boot path.
 	help
 	  Build Missing-Lynk's AE controller with SC231AI V4L2
 	  controls. Uses the board-selected ISP tuning and the
