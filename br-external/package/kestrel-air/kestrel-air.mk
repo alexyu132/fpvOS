@@ -14,7 +14,7 @@ KESTREL_AIR_SITE_METHOD = git
 # KESTREL_AIR_VERSION to "custom" for override-srcdir builds,
 # which is exactly how run97 shipped a stale commit under a
 # new pin without anything noticing.
-KESTREL_AIR_PIN = aec057fd7d0911e2f9a2bbdd2a02cbdfd50f60d4
+KESTREL_AIR_PIN = 48ed497c7c0d8158495801a95b73fa7938e9662b
 KESTREL_AIR_VERSION ?= $(KESTREL_AIR_PIN)
 KESTREL_AIR_LICENSE = GPL-3.0 with an additional permission
 KESTREL_AIR_LICENSE_FILES = LICENSE LICENSE.exception
