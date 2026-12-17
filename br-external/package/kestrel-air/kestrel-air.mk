@@ -14,7 +14,7 @@ KESTREL_AIR_SITE_METHOD = git
 # KESTREL_AIR_VERSION to "custom" for override-srcdir builds,
 # which is exactly how run97 shipped a stale commit under a
 # new pin without anything noticing.
-KESTREL_AIR_PIN = 4dea08a097dad8d5f48aa73a3495f12d2b1987cb
+KESTREL_AIR_PIN = 87812dd46056837a1091cb6ae0387c7718d57a00
 KESTREL_AIR_VERSION ?= $(KESTREL_AIR_PIN)
 # Single source + env-mislabel guard (round15 L12): the pin above is the
 # only statement of the kestrel-air version. Everything else derives from
